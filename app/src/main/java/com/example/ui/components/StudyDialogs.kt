@@ -888,6 +888,12 @@ fun ProfileSettingsDialog(
                         )
                     }
                 }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "সাপ্তাহিক টার্গেট: ${DateUtils.formatDurationBn(dailyTarget * 7)} (দৈনিক × ৭ দিন)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
                 Spacer(modifier = Modifier.height(18.dp))
                 Button(
                     onClick = { onSave(displayName.trim(), examGoal.trim(), dailyTarget) },

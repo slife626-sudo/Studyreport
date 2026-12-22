@@ -170,6 +170,7 @@ private fun ProstutiAuthenticatedShell(
     val todayLog by viewModel.todayLog.collectAsStateWithLifecycle()
     val dailyTargetMinutes by viewModel.dailyTargetMinutes.collectAsStateWithLifecycle()
     val streakStats by viewModel.streakStats.collectAsStateWithLifecycle()
+    val weeklySummary by viewModel.weeklySummary.collectAsStateWithLifecycle()
     val selectedMonthKey by viewModel.selectedMonthKey.collectAsStateWithLifecycle()
     val monthlySummary by viewModel.monthlySummary.collectAsStateWithLifecycle()
     val monthSessionsState by viewModel.monthSessionsState.collectAsStateWithLifecycle()
@@ -414,6 +415,7 @@ private fun ProstutiAuthenticatedShell(
                         targetsState = targetsState,
                         todayLog = todayLog,
                         streakStats = streakStats,
+                        weeklySummary = weeklySummary,
                         monthlySummary = monthlySummary,
                         onOpenTimer = { showFocusTimer = true },
                         onOpenQuickLog = { showQuickLogDialog = true },
@@ -440,6 +442,7 @@ private fun ProstutiAuthenticatedShell(
                     AppTab.STATS -> StatsScreen(
                         selectedMonthKey = selectedMonthKey,
                         dailyTargetMinutes = dailyTargetMinutes,
+                        weeklySummary = weeklySummary,
                         monthlySummary = monthlySummary,
                         streakStats = streakStats,
                         monthSessionsState = monthSessionsState,

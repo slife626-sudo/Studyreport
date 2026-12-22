@@ -61,15 +61,18 @@ import com.example.data.SessionSource
 import com.example.data.StudyCatalog
 import com.example.data.StudySession
 import com.example.data.UiState
+import com.example.ui.components.WeeklyProgressCard
 import com.example.ui.theme.subjectAccentColor
 import com.example.util.DateUtils
 import com.example.viewmodel.MonthlySummary
 import com.example.viewmodel.StreakStats
+import com.example.viewmodel.WeeklySummary
 
 @Composable
 fun StatsScreen(
     selectedMonthKey: String,
     dailyTargetMinutes: Int,
+    weeklySummary: WeeklySummary,
     monthlySummary: MonthlySummary,
     streakStats: StreakStats,
     monthSessionsState: UiState<List<StudySession>>,
@@ -186,6 +189,11 @@ fun StatsScreen(
                         )
                     }
                 }
+            }
+
+            // Weekly Target Hours Progress Card
+            item {
+                WeeklyProgressCard(summary = weeklySummary)
             }
 
             // Monthly Calendar Heatmap

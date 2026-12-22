@@ -98,6 +98,27 @@ object DateUtils {
         return String.format(Locale.US, "%s-%02d", monthKey, day)
     }
 
+    /** Returns 7 ISO date keys for the current week (Monday -> Sunday). */
+    fun currentWeekDateKeysMonToSun(): List<String> {
+        val today = Calendar.getInstance()
+        val dowIndex = dayOfWeekMonToSun(today) - 1 // 0 for Mon .. 6 for Sun
+        val monday = Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, -dowIndex)
+        }
+        return (0..6).map { offset ->
+            val cal = (monday.clone() as Calendar).apply {
+                add(Calendar.DAY_OF_YEAR, offset)
+            }
+            isoDateFormat.get()!!.format(cal.time)
+        }
+    }
+
+    fun currentWeekRangeLabelBn(): String {
+        val keys = currentWeekDateKeysMonToSun()
+        if (keys.size < 7) return ""
+        return "${formatDateKeyShortBn(keys.first())} – ${formatDateKeyShortBn(keys.last())}"
+    }
+
     fun formatMonthTitleBn(monthKey: String): String {
         val cal = parseMonthKey(monthKey)
         val m = cal.get(Calendar.MONTH)

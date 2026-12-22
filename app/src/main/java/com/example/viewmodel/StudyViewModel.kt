@@ -45,6 +45,26 @@ data class SubjectBreakdown(
     val share: Float,
 )
 
+data class WeeklyDayProgress(
+    val dayShortBn: String,
+    val dateKey: String,
+    val minutes: Int,
+    val targetMinutes: Int,
+    val isToday: Boolean,
+    val isFuture: Boolean,
+)
+
+data class WeeklySummary(
+    val dateRangeLabel: String = DateUtils.currentWeekRangeLabelBn(),
+    val targetMinutes: Int = 240 * 7,
+    val completedMinutes: Int = 0,
+    val remainingMinutes: Int = 240 * 7,
+    val progressPercent: Int = 0,
+    val goalMetDays: Int = 0,
+    val scheduledRoutineMinutes: Int = 0,
+    val days: List<WeeklyDayProgress> = emptyList(),
+)
+
 data class MonthlySummary(
     val monthKey: String = DateUtils.currentMonthKey(),
     val totalMinutes: Int = 0,
@@ -157,6 +177,20 @@ class StudyViewModel(
         initialValue = StreakStats(),
     )
 
+    val weeklySummary: StateFlow<WeeklySummary> = combine(
+        allLogsState,
+        dailyTargetMinutes,
+        routinesState,
+    ) { logsState, dailyTarget, rState ->
+        val logs = (logsState as? UiState.Success)?.data.orEmpty()
+        val routines = (rState as? UiState.Success)?.data.orEmpty()
+        computeWeeklySummary(logs, dailyTarget, routines)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = WeeklySummary(),
+    )
+
     val monthlySummary: StateFlow<MonthlySummary> = combine(
         _selectedMonthKey,
         allLogsState,
@@ -171,6 +205,52 @@ class StudyViewModel(
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
         initialValue = MonthlySummary(),
     )
+
+    private fun computeWeeklySummary(
+        allLogs: List<DailyStudyLog>,
+        dailyTarget: Int,
+        routines: List<StudyRoutine>,
+    ): WeeklySummary {
+        val safeDaily = dailyTarget.coerceIn(15, 960)
+        val weeklyTarget = safeDaily * 7
+        val weekKeys = DateUtils.currentWeekDateKeysMonToSun()
+        val todayKey = DateUtils.todayDateKey()
+        val logsByDate = allLogs.associateBy { it.dateKey }
+
+        var completedTotal = 0
+        var goalMetDays = 0
+        val dayItems = weekKeys.mapIndexed { idx, key ->
+            val log = logsByDate[key]
+            val mins = log?.totalMinutes ?: 0
+            completedTotal += mins
+            val targetForDay = (log?.targetMinutes?.takeIf { it >= 15 } ?: safeDaily)
+            if (mins >= targetForDay) goalMetDays++
+            WeeklyDayProgress(
+                dayShortBn = DateUtils.bengaliWeekDaysShort.getOrElse(idx) { "" },
+                dateKey = key,
+                minutes = mins,
+                targetMinutes = targetForDay,
+                isToday = key == todayKey,
+                isFuture = key > todayKey,
+            )
+        }
+
+        val scheduledMinutes = routines
+            .filter { it.active }
+            .sumOf { it.durationMinutes * it.daysOfWeek.distinct().size }
+
+        val pct = if (weeklyTarget > 0) ((completedTotal.toFloat() / weeklyTarget.toFloat()) * 100f).toInt().coerceIn(0, 999) else 0
+        return WeeklySummary(
+            dateRangeLabel = DateUtils.currentWeekRangeLabelBn(),
+            targetMinutes = weeklyTarget,
+            completedMinutes = completedTotal,
+            remainingMinutes = (weeklyTarget - completedTotal).coerceAtLeast(0),
+            progressPercent = pct,
+            goalMetDays = goalMetDays,
+            scheduledRoutineMinutes = scheduledMinutes,
+            days = dayItems,
+        )
+    }
 
     private fun <T> Flow<T>.toUiState(defaultError: String): StateFlow<UiState<T>> =
         map<T, UiState<T>> { UiState.Success(it) }

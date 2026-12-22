@@ -72,10 +72,12 @@ import com.example.data.StudyTarget
 import com.example.data.TargetPriority
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.ui.components.WeeklyProgressCard
 import com.example.ui.theme.subjectAccentColor
 import com.example.util.DateUtils
 import com.example.viewmodel.MonthlySummary
 import com.example.viewmodel.StreakStats
+import com.example.viewmodel.WeeklySummary
 
 @Composable
 fun TodayScreen(
@@ -84,6 +86,7 @@ fun TodayScreen(
     targetsState: UiState<List<StudyTarget>>,
     todayLog: DailyStudyLog?,
     streakStats: StreakStats,
+    weeklySummary: WeeklySummary,
     monthlySummary: MonthlySummary,
     onOpenTimer: () -> Unit,
     onOpenQuickLog: () -> Unit,
@@ -200,6 +203,11 @@ fun TodayScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
+            }
+
+            // Weekly Target Hours & 7-day Progress Card
+            item {
+                WeeklyProgressCard(summary = weeklySummary)
             }
 
             // Section Header: Today's Routine
