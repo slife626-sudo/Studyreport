@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -77,6 +78,7 @@ import com.example.ui.screens.RoutineScreen
 import com.example.ui.screens.StatsScreen
 import com.example.ui.screens.TodayScreen
 import com.example.ui.theme.ProstutiTheme
+import com.example.util.DateUtils
 import com.example.viewmodel.StudyViewModel
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -217,8 +219,9 @@ private fun ProstutiAuthenticatedShell(
     val credentialManager = remember { CredentialManager.create(context) }
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var activeDateKey by remember { mutableStateOf(DateUtils.todayDateKey()) }
     val viewModel: StudyViewModel = viewModel(
-        key = currentUserId,
+        key = "$currentUserId-$activeDateKey",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
@@ -247,6 +250,12 @@ private fun ProstutiAuthenticatedShell(
     val monthSessionsState by viewModel.monthSessionsState.collectAsStateWithLifecycle()
     val timerState by viewModel.timerState.collectAsStateWithLifecycle()
     val plan90Summary by viewModel.plan90Summary.collectAsStateWithLifecycle()
+
+    // If the app was left open overnight, move on to the new day (and its plan day) when it returns
+    LifecycleResumeEffect(viewModel) {
+        if (!viewModel.timerState.value.isRunning) activeDateKey = DateUtils.todayDateKey()
+        onPauseOrDispose { }
+    }
 
     val profile = (profileState as? UiState.Success)?.data
 
@@ -493,8 +502,6 @@ private fun ProstutiAuthenticatedShell(
                         onOpenTimer = { showFocusTimer = true },
                         onOpenQuickLog = { showQuickLogDialog = true },
                         onOpenAddTarget = { showAddTargetDialog = true },
-                        onOpenAddRoutine = { showAddRoutineDialog = true },
-                        onSeedStarterRoutines = { viewModel.seedStarterRoutines() },
                         onToggleRoutineDone = { viewModel.toggleRoutineDoneToday(it) },
                         onToggleTargetDone = { viewModel.toggleTargetCompleted(it) },
                         onDeleteTarget = { viewModel.deleteTarget(it) },

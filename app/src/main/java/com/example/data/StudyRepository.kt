@@ -863,6 +863,17 @@ class StudyRepository(
 
             val batch = db.batch()
             val nowCompleted: Boolean
+            val topicSummary = buildString {
+                append(item.topic)
+                if (item.pages.isNotBlank()) {
+                    append(" (পৃ. ")
+                    append(item.pages)
+                    append(")")
+                }
+            }.take(120)
+            // Minutes recorded today for this topic, removed again if it is un-ticked.
+            // The daily goal may have changed since, so use what was logged, not the current share.
+            var minutesToRemove = 0
             if (!planSnap.exists()) {
                 nowCompleted = true
                 batch.set(
@@ -896,6 +907,23 @@ class StudyRepository(
                 )
             }
 
+            if (!nowCompleted) {
+                val loggedSession = sessionsCol(uid).whereEqualTo("dateKey", dateKey).get().await()
+                    .toObjects(StudySession::class.java)
+                    .filter {
+                        it.source == SessionSource.ROUTINE.name &&
+                            it.topic == topicSummary &&
+                            it.subject == item.subject.trim().take(60)
+                    }
+                    .let { matches ->
+                        matches.firstOrNull { it.durationMinutes == safeMinutes } ?: matches.firstOrNull()
+                    }
+                if (loggedSession != null) {
+                    minutesToRemove = loggedSession.durationMinutes
+                    batch.delete(sessionsCol(uid).document(loggedSession.id))
+                }
+            }
+
             if (!logSnap.exists()) {
                 val newMinutes = if (nowCompleted) safeMinutes.coerceIn(0, 1440) else 0
                 batch.set(
@@ -919,7 +947,7 @@ class StudyRepository(
                 val updatedMinutes = if (nowCompleted) {
                     (currentLog.totalMinutes + safeMinutes).coerceIn(0, 1440)
                 } else {
-                    (currentLog.totalMinutes - safeMinutes).coerceIn(0, 1440)
+                    (currentLog.totalMinutes - minutesToRemove).coerceIn(0, 1440)
                 }
                 batch.update(
                     logRef,
@@ -934,14 +962,6 @@ class StudyRepository(
 
             if (nowCompleted) {
                 val sessionRef = sessionsCol(uid).document()
-                val topicSummary = buildString {
-                    append(item.topic)
-                    if (item.pages.isNotBlank()) {
-                        append(" (পৃ. ")
-                        append(item.pages)
-                        append(")")
-                    }
-                }.take(120)
                 batch.set(
                     sessionRef,
                     mapOf(

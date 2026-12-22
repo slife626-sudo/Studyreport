@@ -16,6 +16,7 @@ import com.example.data.StudyTarget
 import com.example.data.TargetPriority
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.data.allocateDailyTarget
 import com.example.util.DateUtils
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -158,7 +159,19 @@ class StudyViewModel(
         repository.observePlan90(currentUserId)
             .toUiState("৯০ দিনের প্ল্যান লোড করা যায়নি।")
 
-    val plan90Summary: StateFlow<Plan90Summary> = plan90ProgressState.map { state ->
+    val dailyTargetMinutes: StateFlow<Int> = profileState.map { state ->
+        (state as? UiState.Success)?.data?.dailyTargetMinutes ?: 240
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = 240,
+    )
+
+    // The current plan day doubles as today's routine: its topics share the daily study goal.
+    val plan90Summary: StateFlow<Plan90Summary> = combine(
+        plan90ProgressState,
+        dailyTargetMinutes,
+    ) { state, dailyTarget ->
         val progress = (state as? UiState.Success)?.data
         val startDate = progress?.startDateKey?.takeIf { it.length == 10 } ?: todayDateKey
         val rawDay = DateUtils.daysBetweenDateKeys(startDate, todayDateKey) + 1
@@ -169,7 +182,8 @@ class StudyViewModel(
         val completedTasks = allDays.sumOf { d -> d.tasks.count { completedKeys.contains(it.key) } }
         val completedDays = allDays.count { d -> d.tasks.isNotEmpty() && d.tasks.all { completedKeys.contains(it.key) } }
         val pct = ((completedTasks.toFloat() / totalTasks.toFloat()) * 100f).toInt().coerceIn(0, 100)
-        val todayPlanDay = NtrcaStudyPlan90.getDay(currentDay) ?: allDays.first()
+        val basePlanDay = NtrcaStudyPlan90.getDay(currentDay) ?: allDays.first()
+        val todayPlanDay = basePlanDay.copy(tasks = allocateDailyTarget(basePlanDay.tasks, dailyTarget))
         Plan90Summary(
             startDateKey = startDate,
             currentDayNumber = currentDay,
@@ -212,14 +226,6 @@ class StudyViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
         initialValue = null,
-    )
-
-    val dailyTargetMinutes: StateFlow<Int> = profileState.map { state ->
-        (state as? UiState.Success)?.data?.dailyTargetMinutes ?: 240
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-        initialValue = 240,
     )
 
     val streakStats: StateFlow<StreakStats> = allLogsState.map { state ->

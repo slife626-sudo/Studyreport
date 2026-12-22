@@ -195,8 +195,10 @@ fun Plan90BrowserContent(
                     )
                 }
             } else {
-                items(filteredDays, key = { "plan90_day_${it.dayNumber}" }) { day ->
-                    val isToday = day.dayNumber == summary.currentDayNumber
+                items(filteredDays, key = { "plan90_day_${it.dayNumber}" }) { planDay ->
+                    val isToday = planDay.dayNumber == summary.currentDayNumber
+                    // Today's copy carries the minutes shared out from the daily goal
+                    val day = if (isToday) summary.todayPlanDay else planDay
                     val isExpanded = expandedDays[day.dayNumber] == true
                     PlanDayCard(
                         day = day,
