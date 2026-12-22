@@ -22,18 +22,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.TrackChanges
 import androidx.compose.material3.Button
@@ -95,8 +92,6 @@ fun TodayScreen(
     onOpenTimer: () -> Unit,
     onOpenQuickLog: () -> Unit,
     onOpenAddTarget: () -> Unit,
-    onOpenAddRoutine: () -> Unit,
-    onSeedStarterRoutines: () -> Unit,
     onToggleRoutineDone: (StudyRoutine) -> Unit,
     onToggleTargetDone: (StudyTarget) -> Unit,
     onDeleteTarget: (StudyTarget) -> Unit,
@@ -112,7 +107,6 @@ fun TodayScreen(
     val todayRoutines = (routinesState as? UiState.Success)?.data
         ?.filter { it.active && it.daysOfWeek.contains(todayDow) }
         .orEmpty()
-    val allRoutinesEmpty = (routinesState as? UiState.Success)?.data?.isEmpty() == true
     val targets = (targetsState as? UiState.Success)?.data.orEmpty()
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -216,82 +210,44 @@ fun TodayScreen(
                 WeeklyProgressCard(summary = weeklySummary)
             }
 
-            // Today's 90-Day NTRCA Plan Card
+            // Today's routine = the current day of the 90-day plan
             item(key = "today_plan90_card") {
                 TodayPlan90Card(
                     summary = plan90Summary,
+                    targetMinutes = targetMinutes,
                     onToggleTask = onTogglePlanTask,
                     onCompleteAll = { onCompleteAllTodayPlan(plan90Summary.todayPlanDay) },
                     onOpenFullPlan = onNavigateToRoutine,
                 )
             }
 
-            // Section Header: Today's Routine
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "আজকের পড়ার রুটিন",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    TextButton(
-                        onClick = if (todayRoutines.isEmpty()) onOpenAddRoutine else onNavigateToRoutine,
-                    ) {
-                        Text(if (todayRoutines.isEmpty()) "+ যোগ করুন" else "সব দেখুন")
-                    }
-                }
+            // The user's own extra slots, shown only when there are some for today
+            if (routinesState is UiState.Error) {
+                item { ErrorBannerCard(routinesState.message) }
             }
-
-            when (routinesState) {
-                is UiState.Loading -> {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 20.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
-                        }
+            if (todayRoutines.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "আমার অতিরিক্ত রুটিন",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        TextButton(onClick = onNavigateToRoutine) { Text("সব দেখুন") }
                     }
                 }
-
-                is UiState.Error -> {
-                    item { ErrorBannerCard(routinesState.message) }
-                }
-
-                is UiState.Success -> {
-                    if (allRoutinesEmpty) {
-                        item {
-                            StarterRoutineEmptyCard(
-                                onSeedStarters = onSeedStarterRoutines,
-                                onAddCustom = onOpenAddRoutine,
-                            )
-                        }
-                    } else if (todayRoutines.isEmpty()) {
-                        item {
-                            EmptyHintCard(
-                                icon = Icons.Rounded.Schedule,
-                                title = "আজকের জন্য কোনো রুটিন নেই",
-                                subtitle = "আজ রিভিশন দিন অথবা নতুন পড়ার স্লট যোগ করুন।",
-                            )
-                        }
-                    } else {
-                        items(todayRoutines, key = { "today_r_${it.id}" }) { routine ->
-                            val isDone = completedRoutineIds.contains(routine.id)
-                            TodayRoutineCard(
-                                routine = routine,
-                                isCompleted = isDone,
-                                onToggleDone = { onToggleRoutineDone(routine) },
-                            )
-                        }
-                    }
+                items(todayRoutines, key = { "today_r_${it.id}" }) { routine ->
+                    TodayRoutineCard(
+                        routine = routine,
+                        isCompleted = completedRoutineIds.contains(routine.id),
+                        onToggleDone = { onToggleRoutineDone(routine) },
+                    )
                 }
             }
 
@@ -747,75 +703,6 @@ private fun TargetItemCard(
 }
 
 @Composable
-private fun StarterRoutineEmptyCard(
-    onSeedStarters: () -> Unit,
-    onAddCustom: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "চাকুরী প্রস্তুতির রুটিন শুরু করুন",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "বাংলা, ইংরেজি, গণিত, সাধারণ জ্ঞান ও দৈনিক মডেল টেস্টসহ একটি আদর্শ রুটিন এক ট্যাপেই যুক্ত করুন।",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Button(
-                    onClick = onSeedStarters,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1.3f)
-                        .height(48.dp)
-                        .testTag("seed_starter_routines_button"),
-                ) {
-                    Text("আদর্শ রুটিন যোগ")
-                }
-                FilledTonalButton(
-                    onClick = onAddCustom,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                ) {
-                    Text("নিজে তৈরি")
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun EmptyHintCard(
     icon: ImageVector,
     title: String,
@@ -856,6 +743,7 @@ fun EmptyHintCard(
 @Composable
 private fun TodayPlan90Card(
     summary: Plan90Summary,
+    targetMinutes: Int,
     onToggleTask: (PlanTaskItem) -> Unit,
     onCompleteAll: () -> Unit,
     onOpenFullPlan: () -> Unit,
@@ -913,10 +801,15 @@ private fun TodayPlan90Card(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "আজকের ৯০ দিনের প্ল্যান",
+                        text = "আজকের পড়ার রুটিন",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "আজকের লক্ষ্য ${DateUtils.formatDurationBn(targetMinutes)}, বিষয় অনুযায়ী ভাগ করা",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
                         text = "মোট অগ্রগতি: ${DateUtils.toBengaliDigits(summary.completedTasksCount)}/${DateUtils.toBengaliDigits(summary.totalTasksCount)} (${DateUtils.toBengaliDigits(summary.progressPercent)}%) • আজ ${DateUtils.toBengaliDigits(done)}/${DateUtils.toBengaliDigits(total)}",

@@ -876,11 +876,12 @@ fun ProfileSettingsDialog(
                 Spacer(modifier = Modifier.height(14.dp))
                 Text("দৈনিক পড়ার টার্গেট", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(modifier = Modifier.height(6.dp))
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    listOf(120, 180, 240, 360, 480).forEach { mins ->
+                    listOf(120, 180, 240, 300, 360, 420, 480, 600).forEach { mins ->
                         FilterChip(
                             selected = dailyTarget == mins,
                             onClick = { dailyTarget = mins },
