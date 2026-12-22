@@ -1,0 +1,6 @@
+{
+  "name": "প্রস্তুতি",
+  "description": "চাকুরী প্রস্তুতির প্রতিদিনের রুটিন, টার্গেট, প্রোগ্রেস ট্র্যাকার, রিমাইন্ডার এবং মাসিক পরিসংখ্যান।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

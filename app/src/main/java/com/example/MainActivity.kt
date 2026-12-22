@@ -1,0 +1,468 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.signOutUser
+import com.example.data.SessionSource
+import com.example.data.StudyRepository
+import com.example.data.StudyRoutine
+import com.example.data.UiState
+import com.example.reminders.StudyReminderScheduler
+import com.example.ui.components.AddEditRoutineDialog
+import com.example.ui.components.AddTargetDialog
+import com.example.ui.components.FocusTimerBottomSheet
+import com.example.ui.components.ProfileSettingsDialog
+import com.example.ui.components.QuickLogStudyDialog
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.RemindersScreen
+import com.example.ui.screens.RoutineScreen
+import com.example.ui.screens.StatsScreen
+import com.example.ui.screens.TodayScreen
+import com.example.ui.theme.ProstutiTheme
+import com.example.viewmodel.StudyViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
+
+enum class AppTab(
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String,
+) {
+    TODAY(R.string.nav_today, Icons.Rounded.CalendarToday, Icons.Outlined.CalendarToday, "nav_today"),
+    ROUTINE(R.string.nav_routine, Icons.Rounded.Schedule, Icons.Outlined.Schedule, "nav_routine"),
+    STATS(R.string.nav_stats, Icons.Rounded.BarChart, Icons.Outlined.BarChart, "nav_stats"),
+    REMINDERS(R.string.nav_reminders, Icons.Rounded.Notifications, Icons.Outlined.Notifications, "nav_reminders"),
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        StudyReminderScheduler.ensureNotificationChannel(this)
+        setContent {
+            ProstutiTheme {
+                AppContent()
+            }
+        }
+    }
+}
+
+@Composable
+fun AppContent() {
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+    } else {
+        key(user.uid) {
+            ProstutiAuthenticatedShell(
+                currentUserId = user.uid,
+                userDisplayName = user.displayName.orEmpty(),
+                userEmail = user.email,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProstutiAuthenticatedShell(
+    currentUserId: String,
+    userDisplayName: String,
+    userEmail: String?,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember { CredentialManager.create(context) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val viewModel: StudyViewModel = viewModel(
+        key = currentUserId,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                StudyViewModel(
+                    repository = StudyRepository(db),
+                    currentUserId = currentUserId,
+                    initialDisplayName = userDisplayName,
+                )
+            }
+        },
+    )
+
+    val profileState by viewModel.profileState.collectAsStateWithLifecycle()
+    val routinesState by viewModel.routinesState.collectAsStateWithLifecycle()
+    val targetsState by viewModel.todayTargetsState.collectAsStateWithLifecycle()
+    val todayLog by viewModel.todayLog.collectAsStateWithLifecycle()
+    val dailyTargetMinutes by viewModel.dailyTargetMinutes.collectAsStateWithLifecycle()
+    val streakStats by viewModel.streakStats.collectAsStateWithLifecycle()
+    val selectedMonthKey by viewModel.selectedMonthKey.collectAsStateWithLifecycle()
+    val monthlySummary by viewModel.monthlySummary.collectAsStateWithLifecycle()
+    val monthSessionsState by viewModel.monthSessionsState.collectAsStateWithLifecycle()
+    val timerState by viewModel.timerState.collectAsStateWithLifecycle()
+
+    val profile = (profileState as? UiState.Success)?.data
+
+    var currentTab by remember { mutableStateOf(AppTab.TODAY) }
+    var showAddRoutineDialog by remember { mutableStateOf(false) }
+    var editingRoutine by remember { mutableStateOf<StudyRoutine?>(null) }
+    var showAddTargetDialog by remember { mutableStateOf(false) }
+    var showQuickLogDialog by remember { mutableStateOf(false) }
+    var showFocusTimer by remember { mutableStateOf(false) }
+    var showProfileDialog by remember { mutableStateOf(false) }
+
+    // Back button returns to Today tab from secondary tabs
+    BackHandler(enabled = currentTab != AppTab.TODAY) {
+        currentTab = AppTab.TODAY
+    }
+
+    // Listen to one-shot snackbar feedback
+    LaunchedEffect(viewModel) {
+        viewModel.snackbarMessage.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    // Keep Android AlarmManager daily reminders synced with user profile settings
+    LaunchedEffect(
+        profile?.reminderEnabled,
+        profile?.reminderHour,
+        profile?.reminderMinute,
+        profile?.eveningReminderEnabled,
+        profile?.eveningReminderHour,
+        profile?.eveningReminderMinute,
+    ) {
+        profile?.let { p ->
+            StudyReminderScheduler.syncDailyReminders(
+                context = context,
+                morningEnabled = p.reminderEnabled,
+                morningHour = p.reminderHour,
+                morningMinute = p.reminderMinute,
+                eveningEnabled = p.eveningReminderEnabled,
+                eveningHour = p.eveningReminderHour,
+                eveningMinute = p.eveningReminderMinute,
+            )
+        }
+    }
+
+    // Keep per-routine notifications synced with Firestore routines
+    LaunchedEffect(routinesState) {
+        val routines = (routinesState as? UiState.Success)?.data ?: return@LaunchedEffect
+        StudyReminderScheduler.syncRoutineReminders(context, routines)
+    }
+
+    // Dialogs & Sheets
+    if (showAddRoutineDialog || editingRoutine != null) {
+        val target = editingRoutine
+        AddEditRoutineDialog(
+            existing = target,
+            onDismiss = {
+                showAddRoutineDialog = false
+                editingRoutine = null
+            },
+            onSave = { subject, topic, startHour, startMinute, durationMinutes, days, remEnabled, colorKey ->
+                if (target == null) {
+                    viewModel.addRoutine(subject, topic, startHour, startMinute, durationMinutes, days, remEnabled, colorKey)
+                } else {
+                    viewModel.updateRoutine(target.id, subject, topic, startHour, startMinute, durationMinutes, days, remEnabled, colorKey, target.active)
+                }
+                showAddRoutineDialog = false
+                editingRoutine = null
+            },
+        )
+    }
+
+    if (showAddTargetDialog) {
+        AddTargetDialog(
+            onDismiss = { showAddTargetDialog = false },
+            onAdd = { title, subject, minutes, priority ->
+                viewModel.addTarget(title, subject, minutes, priority)
+                showAddTargetDialog = false
+            },
+        )
+    }
+
+    if (showQuickLogDialog) {
+        QuickLogStudyDialog(
+            onDismiss = { showQuickLogDialog = false },
+            onLog = { subject, topic, minutes ->
+                viewModel.logManualStudy(subject, topic, minutes, SessionSource.MANUAL)
+                showQuickLogDialog = false
+            },
+        )
+    }
+
+    if (showFocusTimer) {
+        FocusTimerBottomSheet(
+            timerState = timerState,
+            onDismiss = { showFocusTimer = false },
+            onConfigure = { mins, subject, topic -> viewModel.configureTimer(mins, subject, topic) },
+            onToggleRunning = { viewModel.toggleTimerRunning() },
+            onReset = { viewModel.resetTimer() },
+            onFinishEarly = {
+                viewModel.finishAndLogTimerEarly()
+                showFocusTimer = false
+            },
+        )
+    }
+
+    if (showProfileDialog) {
+        ProfileSettingsDialog(
+            profile = profile,
+            email = userEmail,
+            onDismiss = { showProfileDialog = false },
+            onSave = { name, goal, dailyMins ->
+                viewModel.updateProfile(name, goal, dailyMins)
+                showProfileDialog = false
+            },
+            onSignOut = {
+                showProfileDialog = false
+                StudyReminderScheduler.cancelAllReminders(context)
+                signOutUser(credentialManager, scope)
+            },
+        )
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavRail = maxWidth >= 600.dp
+
+        Scaffold(
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = { showProfileDialog = true },
+                            modifier = Modifier.testTag("profile_settings_button"),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountCircle,
+                                    contentDescription = "প্রোফাইল ও সেটিংস",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(4.dp),
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                    ),
+                )
+            },
+            bottomBar = {
+                if (!useNavRail) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 4.dp,
+                    ) {
+                        AppTab.entries.forEach { tab ->
+                            val selected = currentTab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { currentTab = tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = stringResource(tab.labelRes),
+                                    )
+                                },
+                                label = { Text(stringResource(tab.labelRes)) },
+                                modifier = Modifier.testTag(tab.testTag),
+                            )
+                        }
+                    }
+                }
+            },
+            floatingActionButton = {
+                if (currentTab == AppTab.TODAY || currentTab == AppTab.ROUTINE) {
+                    FloatingActionButton(
+                        onClick = {
+                            if (currentTab == AppTab.TODAY) showAddTargetDialog = true
+                            else showAddRoutineDialog = true
+                        },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.testTag(if (currentTab == AppTab.TODAY) "fab_add_target" else "fab_add_routine"),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Add,
+                            contentDescription = if (currentTab == AppTab.TODAY) "নতুন টার্গেট যোগ করুন" else "নতুন রুটিন যোগ করুন",
+                        )
+                    }
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.background,
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (useNavRail) {
+                    NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                        AppTab.entries.forEach { tab ->
+                            val selected = currentTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { currentTab = tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = stringResource(tab.labelRes),
+                                    )
+                                },
+                                label = { Text(stringResource(tab.labelRes)) },
+                                modifier = Modifier.testTag(tab.testTag),
+                            )
+                        }
+                    }
+                }
+
+                when (currentTab) {
+                    AppTab.TODAY -> TodayScreen(
+                        profile = profile,
+                        routinesState = routinesState,
+                        targetsState = targetsState,
+                        todayLog = todayLog,
+                        streakStats = streakStats,
+                        monthlySummary = monthlySummary,
+                        onOpenTimer = { showFocusTimer = true },
+                        onOpenQuickLog = { showQuickLogDialog = true },
+                        onOpenAddTarget = { showAddTargetDialog = true },
+                        onOpenAddRoutine = { showAddRoutineDialog = true },
+                        onSeedStarterRoutines = { viewModel.seedStarterRoutines() },
+                        onToggleRoutineDone = { viewModel.toggleRoutineDoneToday(it) },
+                        onToggleTargetDone = { viewModel.toggleTargetCompleted(it) },
+                        onDeleteTarget = { viewModel.deleteTarget(it) },
+                        onNavigateToRoutine = { currentTab = AppTab.ROUTINE },
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    AppTab.ROUTINE -> RoutineScreen(
+                        routinesState = routinesState,
+                        onEditRoutine = { editingRoutine = it },
+                        onDeleteRoutine = { viewModel.deleteRoutine(it.id) },
+                        onToggleReminder = { routine, enabled -> viewModel.toggleRoutineReminder(routine, enabled) },
+                        onSeedStarters = { viewModel.seedStarterRoutines() },
+                        onAddRoutine = { showAddRoutineDialog = true },
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    AppTab.STATS -> StatsScreen(
+                        selectedMonthKey = selectedMonthKey,
+                        dailyTargetMinutes = dailyTargetMinutes,
+                        monthlySummary = monthlySummary,
+                        streakStats = streakStats,
+                        monthSessionsState = monthSessionsState,
+                        onPrevMonth = { viewModel.shiftMonth(-1) },
+                        onNextMonth = { viewModel.shiftMonth(1) },
+                        onDeleteSession = { viewModel.deleteSession(it) },
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    AppTab.REMINDERS -> RemindersScreen(
+                        profile = profile,
+                        routinesState = routinesState,
+                        onUpdateDailyReminders = { mEn, mH, mM, eEn, eH, eM ->
+                            viewModel.updateReminders(mEn, mH, mM, eEn, eH, eM)
+                        },
+                        onToggleRoutineReminder = { routine, enabled ->
+                            viewModel.toggleRoutineReminder(routine, enabled)
+                        },
+                        onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}

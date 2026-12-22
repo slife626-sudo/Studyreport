@@ -1,0 +1,180 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User job preparation profile, daily study target, and reminder preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "Display name shown in greetings." },
+        "examGoal": { "type": "string", "description": "Target exam name such as BCS, Bank, Primary." },
+        "dailyTargetMinutes": { "type": "integer", "description": "Daily study goal in minutes (15..960)." },
+        "reminderEnabled": { "type": "boolean", "description": "Whether morning daily study reminder is enabled." },
+        "reminderHour": { "type": "integer", "description": "Morning reminder hour (0..23)." },
+        "reminderMinute": { "type": "integer", "description": "Morning reminder minute (0..59)." },
+        "eveningReminderEnabled": { "type": "boolean", "description": "Whether evening review reminder is enabled." },
+        "eveningReminderHour": { "type": "integer", "description": "Evening reminder hour (0..23)." },
+        "eveningReminderMinute": { "type": "integer", "description": "Evening reminder minute (0..59)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on every write." }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "examGoal",
+        "dailyTargetMinutes",
+        "reminderEnabled",
+        "reminderHour",
+        "reminderMinute",
+        "eveningReminderEnabled",
+        "eveningReminderHour",
+        "eveningReminderMinute",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudyRoutine": {
+      "title": "StudyRoutine",
+      "description": "Recurring daily study schedule slot.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subject": { "type": "string" },
+        "topic": { "type": "string" },
+        "startHour": { "type": "integer" },
+        "startMinute": { "type": "integer" },
+        "durationMinutes": { "type": "integer" },
+        "daysOfWeek": { "type": "array", "description": "List of day numbers 1 (Mon) to 7 (Sun)." },
+        "reminderEnabled": { "type": "boolean" },
+        "colorKey": { "type": "string", "enum": ["teal", "amber", "indigo", "coral", "sage", "plum"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "subject",
+        "topic",
+        "startHour",
+        "startMinute",
+        "durationMinutes",
+        "daysOfWeek",
+        "reminderEnabled",
+        "colorKey",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudyTarget": {
+      "title": "StudyTarget",
+      "description": "Actionable study target for a specific date.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "dateKey": { "type": "string", "description": "ISO date YYYY-MM-DD." },
+        "targetMinutes": { "type": "integer" },
+        "completedMinutes": { "type": "integer" },
+        "completed": { "type": "boolean" },
+        "priority": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "title",
+        "subject",
+        "dateKey",
+        "targetMinutes",
+        "completedMinutes",
+        "completed",
+        "priority",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyStudyLog": {
+      "title": "DailyStudyLog",
+      "description": "Daily aggregated progress log used for streaks and monthly statistics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "monthKey": { "type": "string" },
+        "totalMinutes": { "type": "integer" },
+        "targetMinutes": { "type": "integer" },
+        "completedRoutineIds": { "type": "array" },
+        "completedTargetsCount": { "type": "integer" },
+        "totalTargetsCount": { "type": "integer" },
+        "goalMet": { "type": "boolean" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "monthKey",
+        "totalMinutes",
+        "targetMinutes",
+        "completedRoutineIds",
+        "completedTargetsCount",
+        "totalTargetsCount",
+        "goalMet",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudySession": {
+      "title": "StudySession",
+      "description": "Individual timed or logged study session entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "monthKey": { "type": "string" },
+        "subject": { "type": "string" },
+        "topic": { "type": "string" },
+        "durationMinutes": { "type": "integer" },
+        "source": { "type": "string", "enum": ["TIMER", "ROUTINE", "MANUAL"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "monthKey",
+        "subject",
+        "topic",
+        "durationMinutes",
+        "source",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile and reminder settings."
+    },
+    "/users/{userId}/routines/{routineId}": {
+      "schema": { "$ref": "#/entities/StudyRoutine" },
+      "description": "User recurring daily study routine slots."
+    },
+    "/users/{userId}/targets/{targetId}": {
+      "schema": { "$ref": "#/entities/StudyTarget" },
+      "description": "User daily study targets."
+    },
+    "/users/{userId}/logs/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyStudyLog" },
+      "description": "User daily study progress summary keyed by YYYY-MM-DD."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/StudySession" },
+      "description": "User individual logged study sessions."
+    }
+  }
+}

@@ -1,0 +1,607 @@
+package com.example.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.DailyStudyLog
+import com.example.data.SessionSource
+import com.example.data.StudyRepository
+import com.example.data.StudyRoutine
+import com.example.data.StudySession
+import com.example.data.StudyTarget
+import com.example.data.TargetPriority
+import com.example.data.UiState
+import com.example.data.UserProfile
+import com.example.util.DateUtils
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class StreakStats(
+    val currentStreakDays: Int = 0,
+    val longestStreakDays: Int = 0,
+    val activeDaysLast7: Int = 0,
+)
+
+data class SubjectBreakdown(
+    val subject: String,
+    val minutes: Int,
+    val share: Float,
+)
+
+data class MonthlySummary(
+    val monthKey: String = DateUtils.currentMonthKey(),
+    val totalMinutes: Int = 0,
+    val activeDays: Int = 0,
+    val goalMetDays: Int = 0,
+    val averageDailyMinutes: Int = 0,
+    val consistencyPercent: Int = 0,
+    val daysMap: Map<Int, DailyStudyLog> = emptyMap(),
+    val subjectBreakdown: List<SubjectBreakdown> = emptyList(),
+    val bestDayMinutes: Int = 0,
+    val totalTargetsCompleted: Int = 0,
+)
+
+data class FocusTimerState(
+    val isRunning: Boolean = false,
+    val totalSeconds: Int = 25 * 60,
+    val remainingSeconds: Int = 25 * 60,
+    val subject: String = "বাংলা",
+    val topic: String = "",
+    val completedPromptMinutes: Int? = null,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class StudyViewModel(
+    private val repository: StudyRepository,
+    val currentUserId: String,
+    private val initialDisplayName: String,
+) : ViewModel() {
+
+    private val _selectedMonthKey = MutableStateFlow(DateUtils.currentMonthKey())
+    val selectedMonthKey: StateFlow<String> = _selectedMonthKey.asStateFlow()
+
+    val todayDateKey: String = DateUtils.todayDateKey()
+
+    private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val snackbarMessage: SharedFlow<String> = _snackbarMessage.asSharedFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _timerState = MutableStateFlow(FocusTimerState())
+    val timerState: StateFlow<FocusTimerState> = _timerState.asStateFlow()
+    private var timerJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            repository.ensureProfile(currentUserId, initialDisplayName).onFailure {
+                _snackbarMessage.tryEmit("প্রোফাইল প্রস্তুত করতে সমস্যা হয়েছে।")
+            }
+        }
+    }
+
+    val profileState: StateFlow<UiState<UserProfile?>> =
+        repository.observeProfile(currentUserId)
+            .toUiState("প্রোফাইল লোড করা যায়নি।")
+
+    val routinesState: StateFlow<UiState<List<StudyRoutine>>> =
+        repository.observeRoutines(currentUserId)
+            .toUiState("রুটিন লোড করা যায়নি।")
+
+    val todayTargetsState: StateFlow<UiState<List<StudyTarget>>> =
+        repository.observeTargetsForDate(currentUserId, todayDateKey)
+            .toUiState("আজকের টার্গেট লোড করা যায়নি।")
+
+    val allLogsState: StateFlow<UiState<List<DailyStudyLog>>> =
+        repository.observeAllLogs(currentUserId)
+            .toUiState("পড়ার লগ লোড করা যায়নি।")
+
+    val monthSessionsState: StateFlow<UiState<List<StudySession>>> =
+        _selectedMonthKey.flatMapLatest { monthKey ->
+            repository.observeSessionsForMonth(currentUserId, monthKey)
+                .map<List<StudySession>, UiState<List<StudySession>>> { UiState.Success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val root = firestoreError ?: error
+                    Log.w(TAG, "Error observing month sessions", root)
+                    emit(UiState.Error(root.message ?: "সেশন লোড করা যায়নি।"))
+                }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = UiState.Loading,
+        )
+
+    val todayLog: StateFlow<DailyStudyLog?> = allLogsState.map { state ->
+        (state as? UiState.Success)?.data?.firstOrNull { it.dateKey == todayDateKey }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = null,
+    )
+
+    val dailyTargetMinutes: StateFlow<Int> = profileState.map { state ->
+        (state as? UiState.Success)?.data?.dailyTargetMinutes ?: 240
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = 240,
+    )
+
+    val streakStats: StateFlow<StreakStats> = allLogsState.map { state ->
+        val logs = (state as? UiState.Success)?.data ?: return@map StreakStats()
+        computeStreakStats(logs)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = StreakStats(),
+    )
+
+    val monthlySummary: StateFlow<MonthlySummary> = combine(
+        _selectedMonthKey,
+        allLogsState,
+        monthSessionsState,
+        dailyTargetMinutes,
+    ) { monthKey, logsState, sessionsState, fallbackTarget ->
+        val logs = (logsState as? UiState.Success)?.data.orEmpty()
+        val sessions = (sessionsState as? UiState.Success)?.data.orEmpty()
+        computeMonthlySummary(monthKey, logs, sessions, fallbackTarget)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = MonthlySummary(),
+    )
+
+    private fun <T> Flow<T>.toUiState(defaultError: String): StateFlow<UiState<T>> =
+        map<T, UiState<T>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val root = firestoreError ?: error
+                Log.w(TAG, defaultError, root)
+                emit(UiState.Error(root.message ?: defaultError))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                initialValue = UiState.Loading,
+            )
+
+    private fun computeStreakStats(logs: List<DailyStudyLog>): StreakStats {
+        val activeKeys = logs.filter { it.totalMinutes > 0 || it.goalMet }.map { it.dateKey }.toSet()
+        if (activeKeys.isEmpty()) return StreakStats()
+
+        // Current streak (counts today if active, otherwise starts from yesterday)
+        var current = 0
+        var offset = if (activeKeys.contains(DateUtils.todayDateKey())) 0 else -1
+        while (offset >= -365) {
+            val key = DateUtils.dateKeyForOffset(offset)
+            if (activeKeys.contains(key)) {
+                current++
+                offset--
+            } else {
+                break
+            }
+        }
+
+        // Last 7 days active count
+        var last7 = 0
+        for (d in 0 downTo -6) {
+            if (activeKeys.contains(DateUtils.dateKeyForOffset(d))) last7++
+        }
+
+        // Longest streak across recorded logs
+        val sortedDays = activeKeys.sorted()
+        var longest = 1
+        var run = 1
+        val calPrev = java.util.Calendar.getInstance()
+        val calCurr = java.util.Calendar.getInstance()
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        for (i in 1 until sortedDays.size) {
+            val prevDate = fmt.parse(sortedDays[i - 1])
+            val currDate = fmt.parse(sortedDays[i])
+            if (prevDate != null && currDate != null) {
+                calPrev.time = prevDate
+                calCurr.time = currDate
+                calPrev.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                val sameDay = calPrev.get(java.util.Calendar.YEAR) == calCurr.get(java.util.Calendar.YEAR) &&
+                    calPrev.get(java.util.Calendar.DAY_OF_YEAR) == calCurr.get(java.util.Calendar.DAY_OF_YEAR)
+                if (sameDay) {
+                    run++
+                    if (run > longest) longest = run
+                } else {
+                    run = 1
+                }
+            }
+        }
+        return StreakStats(currentStreakDays = current, longestStreakDays = longest, activeDaysLast7 = last7)
+    }
+
+    private fun computeMonthlySummary(
+        monthKey: String,
+        allLogs: List<DailyStudyLog>,
+        monthSessions: List<StudySession>,
+        fallbackTarget: Int,
+    ): MonthlySummary {
+        val monthLogs = allLogs.filter { it.monthKey == monthKey }
+        val daysInMonth = DateUtils.daysInMonth(monthKey)
+        val today = java.util.Calendar.getInstance()
+        val currentMonth = DateUtils.currentMonthKey()
+        val elapsedDays = when {
+            monthKey == currentMonth -> today.get(java.util.Calendar.DAY_OF_MONTH).coerceIn(1, daysInMonth)
+            monthKey < currentMonth -> daysInMonth
+            else -> 1
+        }
+
+        val daysMap = mutableMapOf<Int, DailyStudyLog>()
+        for (log in monthLogs) {
+            val day = log.dateKey.takeLast(2).toIntOrNull()
+            if (day != null && day in 1..daysInMonth) {
+                daysMap[day] = log
+            }
+        }
+
+        val totalMinutes = monthLogs.sumOf { it.totalMinutes }
+        val activeDays = monthLogs.count { it.totalMinutes > 0 }
+        val goalMetDays = monthLogs.count { it.goalMet || (it.totalMinutes >= (it.targetMinutes.takeIf { t -> t >= 15 } ?: fallbackTarget)) }
+        val avgMinutes = if (elapsedDays > 0) totalMinutes / elapsedDays else 0
+        val consistency = ((activeDays.toFloat() / elapsedDays.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        val bestDay = monthLogs.maxOfOrNull { it.totalMinutes } ?: 0
+        val targetsCompleted = monthLogs.sumOf { it.completedTargetsCount }
+
+        val subjectTotals = mutableMapOf<String, Int>()
+        monthSessions.forEach { session ->
+            subjectTotals[session.subject] = (subjectTotals[session.subject] ?: 0) + session.durationMinutes
+        }
+        val sessionTotal = subjectTotals.values.sum().coerceAtLeast(1)
+        val breakdown = subjectTotals.entries
+            .sortedByDescending { it.value }
+            .map { (subject, mins) ->
+                SubjectBreakdown(
+                    subject = subject,
+                    minutes = mins,
+                    share = mins.toFloat() / sessionTotal.toFloat(),
+                )
+            }
+
+        return MonthlySummary(
+            monthKey = monthKey,
+            totalMinutes = totalMinutes,
+            activeDays = activeDays,
+            goalMetDays = goalMetDays,
+            averageDailyMinutes = avgMinutes,
+            consistencyPercent = consistency,
+            daysMap = daysMap,
+            subjectBreakdown = breakdown,
+            bestDayMinutes = bestDay,
+            totalTargetsCompleted = targetsCompleted,
+        )
+    }
+
+    // --- Month Selector ---
+
+    fun shiftMonth(delta: Int) {
+        _selectedMonthKey.value = DateUtils.shiftMonthKey(_selectedMonthKey.value, delta)
+    }
+
+    // --- Profile & Reminder Actions ---
+
+    fun updateProfile(displayName: String, examGoal: String, dailyTargetMinutes: Int) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateProfileGoalAndTarget(currentUserId, displayName, examGoal, dailyTargetMinutes)
+                .onSuccess { _snackbarMessage.tryEmit("প্রোফাইল ও দৈনিক লক্ষ্য আপডেট হয়েছে।") }
+                .onFailure { _snackbarMessage.tryEmit("আপডেট করা যায়নি। আবার চেষ্টা করুন।") }
+            _isBusy.value = false
+        }
+    }
+
+    fun updateReminders(
+        morningEnabled: Boolean,
+        morningHour: Int,
+        morningMinute: Int,
+        eveningEnabled: Boolean,
+        eveningHour: Int,
+        eveningMinute: Int,
+    ) {
+        viewModelScope.launch {
+            repository.updateReminderSettings(
+                userId = currentUserId,
+                morningEnabled = morningEnabled,
+                morningHour = morningHour,
+                morningMinute = morningMinute,
+                eveningEnabled = eveningEnabled,
+                eveningHour = eveningHour,
+                eveningMinute = eveningMinute,
+            ).onSuccess {
+                _snackbarMessage.tryEmit("রিমাইন্ডার সেটিংস সংরক্ষিত হয়েছে।")
+            }.onFailure {
+                _snackbarMessage.tryEmit("রিমাইন্ডার সংরক্ষণ করা যায়নি।")
+            }
+        }
+    }
+
+    // --- Routine Actions ---
+
+    fun addRoutine(
+        subject: String,
+        topic: String,
+        startHour: Int,
+        startMinute: Int,
+        durationMinutes: Int,
+        daysOfWeek: List<Int>,
+        reminderEnabled: Boolean,
+        colorKey: String,
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.addRoutine(
+                userId = currentUserId,
+                subject = subject,
+                topic = topic,
+                startHour = startHour,
+                startMinute = startMinute,
+                durationMinutes = durationMinutes,
+                daysOfWeek = daysOfWeek,
+                reminderEnabled = reminderEnabled,
+                colorKey = colorKey,
+            ).onSuccess { _snackbarMessage.tryEmit("নতুন পড়ার রুটিন যোগ হয়েছে।") }
+                .onFailure { _snackbarMessage.tryEmit("রুটিন যোগ করা যায়নি।") }
+            _isBusy.value = false
+        }
+    }
+
+    fun updateRoutine(
+        routineId: String,
+        subject: String,
+        topic: String,
+        startHour: Int,
+        startMinute: Int,
+        durationMinutes: Int,
+        daysOfWeek: List<Int>,
+        reminderEnabled: Boolean,
+        colorKey: String,
+        active: Boolean,
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateRoutine(
+                userId = currentUserId,
+                routineId = routineId,
+                subject = subject,
+                topic = topic,
+                startHour = startHour,
+                startMinute = startMinute,
+                durationMinutes = durationMinutes,
+                daysOfWeek = daysOfWeek,
+                reminderEnabled = reminderEnabled,
+                colorKey = colorKey,
+                active = active,
+            ).onSuccess { _snackbarMessage.tryEmit("রুটিন আপডেট হয়েছে।") }
+                .onFailure { _snackbarMessage.tryEmit("রুটিন আপডেট করা যায়নি।") }
+            _isBusy.value = false
+        }
+    }
+
+    fun toggleRoutineReminder(routine: StudyRoutine, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.toggleRoutineReminder(currentUserId, routine.id, enabled)
+                .onFailure { _snackbarMessage.tryEmit("রিমাইন্ডার পরিবর্তন করা যায়নি।") }
+        }
+    }
+
+    fun deleteRoutine(routineId: String) {
+        viewModelScope.launch {
+            repository.deleteRoutine(currentUserId, routineId)
+                .onSuccess { _snackbarMessage.tryEmit("রুটিন মুছে ফেলা হয়েছে।") }
+                .onFailure { _snackbarMessage.tryEmit("রুটিন মোছা যায়নি।") }
+        }
+    }
+
+    fun seedStarterRoutines() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.seedStarterRoutines(currentUserId)
+                .onSuccess { _snackbarMessage.tryEmit("আদর্শ চাকুরী প্রস্তুতির রুটিন যোগ হয়েছে!") }
+                .onFailure { _snackbarMessage.tryEmit("রুটিন তৈরি করা যায়নি।") }
+            _isBusy.value = false
+        }
+    }
+
+    fun toggleRoutineDoneToday(routine: StudyRoutine) {
+        viewModelScope.launch {
+            repository.toggleRoutineCompletedForDate(
+                userId = currentUserId,
+                dateKey = todayDateKey,
+                routine = routine,
+                dailyTargetMinutes = dailyTargetMinutes.value,
+            ).onFailure {
+                _snackbarMessage.tryEmit("অগ্রগতি সংরক্ষণ করা যায়নি।")
+            }
+        }
+    }
+
+    // --- Target Actions ---
+
+    fun addTarget(title: String, subject: String, targetMinutes: Int, priority: TargetPriority) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.addTarget(
+                userId = currentUserId,
+                title = title,
+                subject = subject,
+                dateKey = todayDateKey,
+                targetMinutes = targetMinutes,
+                priority = priority,
+                dailyTargetMinutes = dailyTargetMinutes.value,
+            ).onSuccess { _snackbarMessage.tryEmit("আজকের নতুন টার্গেট যোগ হয়েছে।") }
+                .onFailure { _snackbarMessage.tryEmit("টার্গেট যোগ করা যায়নি।") }
+            _isBusy.value = false
+        }
+    }
+
+    fun toggleTargetCompleted(target: StudyTarget) {
+        viewModelScope.launch {
+            repository.toggleTargetCompleted(
+                userId = currentUserId,
+                target = target,
+                completed = !target.completed,
+                dailyTargetMinutes = dailyTargetMinutes.value,
+            ).onFailure {
+                _snackbarMessage.tryEmit("টার্গেট আপডেট করা যায়নি।")
+            }
+        }
+    }
+
+    fun deleteTarget(target: StudyTarget) {
+        viewModelScope.launch {
+            repository.deleteTarget(currentUserId, target, dailyTargetMinutes.value)
+                .onSuccess { _snackbarMessage.tryEmit("টার্গেট মুছে ফেলা হয়েছে।") }
+                .onFailure { _snackbarMessage.tryEmit("টার্গেট মোছা যায়নি।") }
+        }
+    }
+
+    // --- Session Logging Actions ---
+
+    fun logManualStudy(subject: String, topic: String, durationMinutes: Int, source: SessionSource = SessionSource.MANUAL) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.logStudySession(
+                userId = currentUserId,
+                dateKey = todayDateKey,
+                subject = subject,
+                topic = topic,
+                durationMinutes = durationMinutes,
+                source = source,
+                dailyTargetMinutes = dailyTargetMinutes.value,
+            ).onSuccess {
+                _snackbarMessage.tryEmit("${DateUtils.formatDurationBn(durationMinutes)} পড়া সফলভাবে লগ হয়েছে!")
+            }.onFailure {
+                _snackbarMessage.tryEmit("পড়ার সময় লগ করা যায়নি।")
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteSession(session: StudySession) {
+        viewModelScope.launch {
+            repository.deleteSession(currentUserId, session, dailyTargetMinutes.value)
+                .onSuccess { _snackbarMessage.tryEmit("সেশনটি মুছে ফেলা হয়েছে।") }
+                .onFailure { _snackbarMessage.tryEmit("সেশন মোছা যায়নি।") }
+        }
+    }
+
+    // --- Focus Timer ---
+
+    fun configureTimer(minutes: Int, subject: String, topic: String) {
+        timerJob?.cancel()
+        val secs = minutes.coerceIn(5, 180) * 60
+        _timerState.value = FocusTimerState(
+            isRunning = false,
+            totalSeconds = secs,
+            remainingSeconds = secs,
+            subject = subject,
+            topic = topic,
+            completedPromptMinutes = null,
+        )
+    }
+
+    fun toggleTimerRunning() {
+        val current = _timerState.value
+        if (current.isRunning) {
+            timerJob?.cancel()
+            _timerState.value = current.copy(isRunning = false)
+        } else {
+            if (current.remainingSeconds <= 0) {
+                _timerState.value = current.copy(remainingSeconds = current.totalSeconds, completedPromptMinutes = null)
+            }
+            _timerState.value = _timerState.value.copy(isRunning = true, completedPromptMinutes = null)
+            timerJob?.cancel()
+            timerJob = viewModelScope.launch {
+                while (_timerState.value.isRunning && _timerState.value.remainingSeconds > 0) {
+                    delay(1000L)
+                    val next = _timerState.value.remainingSeconds - 1
+                    if (next <= 0) {
+                        val doneMinutes = (_timerState.value.totalSeconds / 60).coerceAtLeast(1)
+                        _timerState.value = _timerState.value.copy(
+                            isRunning = false,
+                            remainingSeconds = 0,
+                            completedPromptMinutes = doneMinutes,
+                        )
+                        logManualStudy(
+                            subject = _timerState.value.subject,
+                            topic = _timerState.value.topic.ifBlank { "ফোকাস স্টাডি সেশন" },
+                            durationMinutes = doneMinutes,
+                            source = SessionSource.TIMER,
+                        )
+                    } else {
+                        _timerState.value = _timerState.value.copy(remainingSeconds = next)
+                    }
+                }
+            }
+        }
+    }
+
+    fun resetTimer() {
+        timerJob?.cancel()
+        val cur = _timerState.value
+        _timerState.value = cur.copy(
+            isRunning = false,
+            remainingSeconds = cur.totalSeconds,
+            completedPromptMinutes = null,
+        )
+    }
+
+    fun finishAndLogTimerEarly() {
+        timerJob?.cancel()
+        val cur = _timerState.value
+        val elapsedMinutes = ((cur.totalSeconds - cur.remainingSeconds) / 60).coerceAtLeast(1)
+        _timerState.value = cur.copy(
+            isRunning = false,
+            remainingSeconds = cur.totalSeconds,
+            completedPromptMinutes = null,
+        )
+        logManualStudy(
+            subject = cur.subject,
+            topic = cur.topic.ifBlank { "ফোকাস স্টাডি সেশন" },
+            durationMinutes = elapsedMinutes,
+            source = SessionSource.TIMER,
+        )
+    }
+
+    fun dismissTimerCompletePrompt() {
+        _timerState.value = _timerState.value.copy(completedPromptMinutes = null)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        timerJob?.cancel()
+    }
+
+    private companion object {
+        const val TAG = "StudyVM"
+        const val STOP_TIMEOUT_MS = 5000L
+    }
+}

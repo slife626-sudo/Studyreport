@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">প্রস্তুতি</string>
+    <string name="app_tagline">চাকুরী প্রস্তুতির নিয়মিত রুটিন ও টার্গেট ট্র্যাকার</string>
+    <string name="sign_in_with_google">Google দিয়ে সাইন ইন করুন</string>
+    <string name="sign_out">সাইন আউট</string>
+    <string name="nav_today">আজকের পড়া</string>
+    <string name="nav_routine">রুটিন</string>
+    <string name="nav_stats">পরিসংখ্যান</string>
+    <string name="nav_reminders">রিমাইন্ডার</string>
+    <string name="notification_channel_name">পড়ার রিমাইন্ডার</string>
+    <string name="notification_channel_desc">প্রতিদিনের পড়ার রুটিন ও টার্গেট মনে করিয়ে দেওয়ার নোটিফিকেশন</string>
+    <string name="reminder_morning_title">পড়ার সময় হয়েছে!</string>
+    <string name="reminder_morning_body">আজকের চাকুরী প্রস্তুতির রুটিন ও টার্গেট পূরণ শুরু করুন।</string>
+    <string name="reminder_evening_title">আজকের টার্গেট রিভিউ করুন</string>
+    <string name="reminder_evening_body">দিনের পড়ার অগ্রগতি দেখে নিন এবং বাকি টার্গেট সম্পন্ন করুন।</string>
+    <string name="reminder_test_title">প্রস্তুতি — টেস্ট রিমাইন্ডার</string>
+    <string name="reminder_test_body">দারুণ! আপনার নিয়মিত পড়ার নোটিফিকেশন সফলভাবে চালু আছে।</string>
+    <string name="error_generic">কিছু একটা সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।</string>
+    <string name="error_sign_in_missing_config">Google Sign-In কনফিগারেশন পাওয়া যায়নি।</string>
+</resources>
