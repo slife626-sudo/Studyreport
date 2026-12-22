@@ -38,6 +38,8 @@ class StudyRepository(
 
     private fun sessionsCol(userId: String) = userDoc(userId).collection("sessions")
 
+    private fun studyPlansCol(userId: String) = userDoc(userId).collection("study_plans")
+
     // --- Real-time Streams ---
 
     fun observeProfile(userId: String): Flow<UserProfile?> = flow {
@@ -118,6 +120,24 @@ class StudyRepository(
                     ).sortedByDescending { it.createdAt?.seconds ?: 0L }
                 }
                 .catch { error -> logFlowErrorAndRethrow(error, OperationType.LIST, path, userId) },
+        )
+    }
+
+    fun observePlan90(userId: String): Flow<StudyPlanProgress?> = flow {
+        val path = "users/$userId/study_plans/$NTRCA_PLAN_ID"
+        emitAll(
+            studyPlansCol(userId).document(NTRCA_PLAN_ID).snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            StudyPlanProgress::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        )
+                    } else {
+                        null
+                    }
+                }
+                .catch { error -> logFlowErrorAndRethrow(error, OperationType.GET, path, userId) },
         )
     }
 
@@ -755,6 +775,422 @@ class StudyRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
             ).await()
+        }
+    }
+
+    // --- 90-Day Structured Study Plan Mutations ---
+
+    suspend fun ensurePlan90(userId: String, startDateKey: String): Result<Unit> {
+        val path = "users/$userId/study_plans/$NTRCA_PLAN_ID"
+        return try {
+            val uid = requireUserId(userId)
+            val docRef = studyPlansCol(uid).document(NTRCA_PLAN_ID)
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "planId" to NTRCA_PLAN_ID,
+                        "active" to true,
+                        "startDateKey" to startDateKey,
+                        "completedItemKeys" to emptyList<String>(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePlan90StartDate(userId: String, startDateKey: String): Result<Unit> {
+        val path = "users/$userId/study_plans/$NTRCA_PLAN_ID"
+        return try {
+            val uid = requireUserId(userId)
+            val docRef = studyPlansCol(uid).document(NTRCA_PLAN_ID)
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "planId" to NTRCA_PLAN_ID,
+                        "active" to true,
+                        "startDateKey" to startDateKey,
+                        "completedItemKeys" to emptyList<String>(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "startDateKey" to startDateKey,
+                        "active" to true,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun togglePlan90Item(
+        userId: String,
+        item: PlanTaskItem,
+        dateKey: String,
+        dailyTargetMinutes: Int,
+    ): Result<Boolean> {
+        val path = "users/$userId/study_plans/$NTRCA_PLAN_ID"
+        return try {
+            val uid = requireUserId(userId)
+            val safeTarget = dailyTargetMinutes.coerceIn(15, 960)
+            val safeMinutes = item.estimatedMinutes.coerceIn(1, 600)
+            val monthKey = DateUtils.monthKeyFromDateKey(dateKey)
+            val planRef = studyPlansCol(uid).document(NTRCA_PLAN_ID)
+            val logRef = logsCol(uid).document(dateKey)
+            val planSnap = planRef.get().await()
+            val logSnap = logRef.get().await()
+
+            val batch = db.batch()
+            val nowCompleted: Boolean
+            if (!planSnap.exists()) {
+                nowCompleted = true
+                batch.set(
+                    planRef,
+                    mapOf(
+                        "userId" to uid,
+                        "planId" to NTRCA_PLAN_ID,
+                        "active" to true,
+                        "startDateKey" to dateKey,
+                        "completedItemKeys" to listOf(item.key),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            } else {
+                val current = planSnap.toObject(StudyPlanProgress::class.java) ?: StudyPlanProgress()
+                val keys = current.completedItemKeys.toMutableList()
+                nowCompleted = if (keys.contains(item.key)) {
+                    keys.remove(item.key)
+                    false
+                } else {
+                    if (keys.size < 500) keys.add(item.key)
+                    true
+                }
+                batch.update(
+                    planRef,
+                    mapOf(
+                        "completedItemKeys" to keys,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            }
+
+            if (!logSnap.exists()) {
+                val newMinutes = if (nowCompleted) safeMinutes.coerceIn(0, 1440) else 0
+                batch.set(
+                    logRef,
+                    mapOf(
+                        "userId" to uid,
+                        "dateKey" to dateKey,
+                        "monthKey" to monthKey,
+                        "totalMinutes" to newMinutes,
+                        "targetMinutes" to safeTarget,
+                        "completedRoutineIds" to emptyList<String>(),
+                        "completedTargetsCount" to 0,
+                        "totalTargetsCount" to 0,
+                        "goalMet" to (newMinutes >= safeTarget),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            } else {
+                val currentLog = logSnap.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
+                val updatedMinutes = if (nowCompleted) {
+                    (currentLog.totalMinutes + safeMinutes).coerceIn(0, 1440)
+                } else {
+                    (currentLog.totalMinutes - safeMinutes).coerceIn(0, 1440)
+                }
+                batch.update(
+                    logRef,
+                    mapOf(
+                        "totalMinutes" to updatedMinutes,
+                        "targetMinutes" to safeTarget,
+                        "goalMet" to (updatedMinutes >= safeTarget),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            }
+
+            if (nowCompleted) {
+                val sessionRef = sessionsCol(uid).document()
+                val topicSummary = buildString {
+                    append(item.topic)
+                    if (item.pages.isNotBlank()) {
+                        append(" (পৃ. ")
+                        append(item.pages)
+                        append(")")
+                    }
+                }.take(120)
+                batch.set(
+                    sessionRef,
+                    mapOf(
+                        "userId" to uid,
+                        "dateKey" to dateKey,
+                        "monthKey" to monthKey,
+                        "subject" to item.subject.trim().take(60).ifEmpty { "সাধারণ জ্ঞান" },
+                        "topic" to topicSummary,
+                        "durationMinutes" to safeMinutes,
+                        "source" to SessionSource.ROUTINE.name,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            }
+
+            batch.commit().await()
+            Result.success(nowCompleted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markPlanDayCompleted(
+        userId: String,
+        day: PlanDay,
+        dateKey: String,
+        dailyTargetMinutes: Int,
+    ): Result<Int> {
+        val path = "users/$userId/study_plans/$NTRCA_PLAN_ID"
+        return try {
+            val uid = requireUserId(userId)
+            val safeTarget = dailyTargetMinutes.coerceIn(15, 960)
+            val monthKey = DateUtils.monthKeyFromDateKey(dateKey)
+            val planRef = studyPlansCol(uid).document(NTRCA_PLAN_ID)
+            val logRef = logsCol(uid).document(dateKey)
+            val planSnap = planRef.get().await()
+            val logSnap = logRef.get().await()
+
+            val existingKeys = if (planSnap.exists()) {
+                (planSnap.toObject(StudyPlanProgress::class.java) ?: StudyPlanProgress()).completedItemKeys.toMutableList()
+            } else {
+                mutableListOf()
+            }
+            val remainingTasks = day.tasks.filterNot { existingKeys.contains(it.key) }
+            if (remainingTasks.isEmpty()) return Result.success(0)
+
+            val addedMinutes = remainingTasks.sumOf { it.estimatedMinutes.coerceIn(1, 600) }
+            for (t in remainingTasks) {
+                if (existingKeys.size < 500 && !existingKeys.contains(t.key)) {
+                    existingKeys.add(t.key)
+                }
+            }
+
+            val batch = db.batch()
+            if (!planSnap.exists()) {
+                batch.set(
+                    planRef,
+                    mapOf(
+                        "userId" to uid,
+                        "planId" to NTRCA_PLAN_ID,
+                        "active" to true,
+                        "startDateKey" to dateKey,
+                        "completedItemKeys" to existingKeys,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            } else {
+                batch.update(
+                    planRef,
+                    mapOf(
+                        "completedItemKeys" to existingKeys,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            }
+
+            if (!logSnap.exists()) {
+                val totalMins = addedMinutes.coerceIn(0, 1440)
+                batch.set(
+                    logRef,
+                    mapOf(
+                        "userId" to uid,
+                        "dateKey" to dateKey,
+                        "monthKey" to monthKey,
+                        "totalMinutes" to totalMins,
+                        "targetMinutes" to safeTarget,
+                        "completedRoutineIds" to emptyList<String>(),
+                        "completedTargetsCount" to 0,
+                        "totalTargetsCount" to 0,
+                        "goalMet" to (totalMins >= safeTarget),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            } else {
+                val currentLog = logSnap.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
+                val updatedTotal = (currentLog.totalMinutes + addedMinutes).coerceIn(0, 1440)
+                batch.update(
+                    logRef,
+                    mapOf(
+                        "totalMinutes" to updatedTotal,
+                        "targetMinutes" to safeTarget,
+                        "goalMet" to (updatedTotal >= safeTarget),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            }
+
+            remainingTasks.forEach { item ->
+                val sessionRef = sessionsCol(uid).document()
+                val topicSummary = buildString {
+                    append(item.topic)
+                    if (item.pages.isNotBlank()) {
+                        append(" (পৃ. ")
+                        append(item.pages)
+                        append(")")
+                    }
+                }.take(120)
+                batch.set(
+                    sessionRef,
+                    mapOf(
+                        "userId" to uid,
+                        "dateKey" to dateKey,
+                        "monthKey" to monthKey,
+                        "subject" to item.subject.trim().take(60).ifEmpty { "সাধারণ জ্ঞান" },
+                        "topic" to topicSummary,
+                        "durationMinutes" to item.estimatedMinutes.coerceIn(1, 600),
+                        "source" to SessionSource.ROUTINE.name,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            }
+
+            batch.commit().await()
+            Result.success(remainingTasks.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun seedNtrcaDailyRoutines(userId: String): Result<Unit> {
+        val path = "users/$userId/routines"
+        return try {
+            val uid = requireUserId(userId)
+            val batch = db.batch()
+            val ntrcaSlots = listOf(
+                Triple("বাংলা", "৯০ দিনের প্ল্যান: ব্যাকরণ ও সাহিত্য", Triple(6, 30, 50)),
+                Triple("ইংরেজি", "৯০ দিনের প্ল্যান: Grammar ও Translation", Triple(8, 0, 50)),
+                Triple("গণিত", "৯০ দিনের প্ল্যান: পাটিগণিত, বীজগণিত ও জ্যামিতি", Triple(16, 0, 55)),
+                Triple("সাধারণ জ্ঞান", "৯০ দিনের প্ল্যান: বাংলাদেশ ও আন্তর্জাতিক বিষয়াবলি", Triple(19, 0, 45)),
+                Triple("বিজ্ঞান ও আইসিটি", "৯০ দিনের প্ল্যান: বিজ্ঞান, প্রযুক্তি ও সাম্প্রতিক", Triple(20, 15, 35)),
+                Triple("মডেল টেস্ট", "বিগত প্রশ্ন, MCQ Test ও রিভিশন", Triple(21, 15, 30)),
+            )
+            ntrcaSlots.forEach { (subject, topic, timing) ->
+                val ref = routinesCol(uid).document()
+                batch.set(
+                    ref,
+                    mapOf(
+                        "userId" to uid,
+                        "subject" to subject,
+                        "topic" to topic,
+                        "startHour" to timing.first,
+                        "startMinute" to timing.second,
+                        "durationMinutes" to timing.third,
+                        "daysOfWeek" to listOf(1, 2, 3, 4, 5, 6, 7),
+                        "reminderEnabled" to true,
+                        "colorKey" to StudyCatalog.colorKeyForSubject(subject),
+                        "active" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pushDayPlanToTargets(
+        userId: String,
+        day: PlanDay,
+        dateKey: String,
+        dailyTargetMinutes: Int,
+    ): Result<Int> {
+        val path = "users/$userId/targets"
+        return try {
+            val uid = requireUserId(userId)
+            val existingSnap = targetsCol(uid).whereEqualTo("dateKey", dateKey).get().await()
+            val existingTitles = existingSnap.toObjects(StudyTarget::class.java)
+                .map { it.title }
+                .toSet()
+            val batch = db.batch()
+            var addedCount = 0
+            day.tasks.forEach { task ->
+                val formattedTitle = buildString {
+                    append("ডে-")
+                    append(DateUtils.toBengaliDigits(day.dayNumber))
+                    append(": ")
+                    append(task.topic)
+                    if (task.pages.isNotBlank()) {
+                        append(" (পৃ. ")
+                        append(task.pages)
+                        append(")")
+                    }
+                }.take(120)
+                if (!existingTitles.contains(formattedTitle)) {
+                    val ref = targetsCol(uid).document()
+                    batch.set(
+                        ref,
+                        mapOf(
+                            "userId" to uid,
+                            "title" to formattedTitle,
+                            "subject" to task.subject.trim().take(60).ifEmpty { "সাধারণ জ্ঞান" },
+                            "dateKey" to dateKey,
+                            "targetMinutes" to task.estimatedMinutes.coerceIn(5, 720),
+                            "completedMinutes" to 0,
+                            "completed" to false,
+                            "priority" to if (day.isRevisionDay) TargetPriority.HIGH.name else TargetPriority.MEDIUM.name,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                    addedCount++
+                }
+            }
+            if (addedCount > 0) {
+                batch.commit().await()
+                syncTargetCountsIntoLog(uid, dateKey, dailyTargetMinutes)
+            }
+            Result.success(addedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
         }
     }
 }

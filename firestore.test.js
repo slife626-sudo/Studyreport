@@ -50,6 +50,7 @@ test("Unauthenticated user cannot read or write any user collection", async () =
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("targets").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("logs").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("sessions").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("study_plans").get());
 });
 
 test("UserProfile create, update, and cross-user isolation", async () => {
@@ -289,5 +290,82 @@ test("StudyTarget, DailyStudyLog, and StudySession mirror Kotlin queries and bou
     bobDb.collection("users").doc(ALICE_UID).collection("sessions")
       .where("monthKey", "==", "2026-12")
       .get(),
+  );
+});
+
+test("StudyPlanProgress create, update, immutability, and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = validPastDate();
+  const planRef = aliceDb.collection("users").doc(ALICE_UID).collection("study_plans").doc("ntrca_90_days");
+
+  await assertSucceeds(
+    planRef.set({
+      userId: ALICE_UID,
+      planId: "ntrca_90_days",
+      active: true,
+      startDateKey: "2026-12-22",
+      completedItemKeys: [],
+      createdAt: now,
+      updatedAt: now,
+    }),
+  );
+
+  // Partial update of completedItemKeys & startDateKey
+  await assertSucceeds(
+    planRef.update({
+      completedItemKeys: ["d1_0", "d1_1"],
+      startDateKey: "2026-12-21",
+      updatedAt: new Date(Date.now() - 500),
+    }),
+  );
+
+  // Reject ghost field
+  await assertFails(
+    planRef.update({
+      extraField: "bad",
+      updatedAt: new Date(Date.now() - 500),
+    }),
+  );
+
+  // Reject immutable planId mutation
+  await assertFails(
+    planRef.update({
+      planId: "other_plan",
+      updatedAt: new Date(Date.now() - 500),
+    }),
+  );
+
+  // Reject immutable createdAt mutation
+  await assertFails(
+    planRef.update({
+      createdAt: new Date(Date.now() - 100),
+      updatedAt: new Date(Date.now() - 100),
+    }),
+  );
+
+  // Reject @DocumentId 'id' inside body
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("study_plans").doc("plan_with_id").set({
+      id: "plan_with_id",
+      userId: ALICE_UID,
+      planId: "plan_with_id",
+      active: true,
+      startDateKey: "2026-12-22",
+      completedItemKeys: [],
+      createdAt: now,
+      updatedAt: now,
+    }),
+  );
+
+  // Reject cross-user read & write
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("study_plans").doc("ntrca_90_days").get(),
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("study_plans").doc("ntrca_90_days").update({
+      active: false,
+      updatedAt: new Date(Date.now() - 500),
+    }),
   );
 });

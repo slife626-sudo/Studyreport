@@ -4,7 +4,11 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.DailyStudyLog
+import com.example.data.NtrcaStudyPlan90
+import com.example.data.PlanDay
+import com.example.data.PlanTaskItem
 import com.example.data.SessionSource
+import com.example.data.StudyPlanProgress
 import com.example.data.StudyRepository
 import com.example.data.StudyRoutine
 import com.example.data.StudySession
@@ -87,6 +91,18 @@ data class FocusTimerState(
     val completedPromptMinutes: Int? = null,
 )
 
+data class Plan90Summary(
+    val startDateKey: String = DateUtils.todayDateKey(),
+    val currentDayNumber: Int = 1,
+    val completedKeys: Set<String> = emptySet(),
+    val completedTasksCount: Int = 0,
+    val totalTasksCount: Int = NtrcaStudyPlan90.totalTaskCount,
+    val completedDaysCount: Int = 0,
+    val progressPercent: Int = 0,
+    val todayPlanDay: PlanDay = NtrcaStudyPlan90.allDays.first(),
+    val isLoaded: Boolean = false,
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class StudyViewModel(
     private val repository: StudyRepository,
@@ -115,6 +131,11 @@ class StudyViewModel(
                 _snackbarMessage.tryEmit("প্রোফাইল প্রস্তুত করতে সমস্যা হয়েছে।")
             }
         }
+        viewModelScope.launch {
+            repository.ensurePlan90(currentUserId, todayDateKey).onFailure {
+                Log.w(TAG, "Could not ensure 90-day study plan doc")
+            }
+        }
     }
 
     val profileState: StateFlow<UiState<UserProfile?>> =
@@ -132,6 +153,39 @@ class StudyViewModel(
     val allLogsState: StateFlow<UiState<List<DailyStudyLog>>> =
         repository.observeAllLogs(currentUserId)
             .toUiState("পড়ার লগ লোড করা যায়নি।")
+
+    val plan90ProgressState: StateFlow<UiState<StudyPlanProgress?>> =
+        repository.observePlan90(currentUserId)
+            .toUiState("৯০ দিনের প্ল্যান লোড করা যায়নি।")
+
+    val plan90Summary: StateFlow<Plan90Summary> = plan90ProgressState.map { state ->
+        val progress = (state as? UiState.Success)?.data
+        val startDate = progress?.startDateKey?.takeIf { it.length == 10 } ?: todayDateKey
+        val rawDay = DateUtils.daysBetweenDateKeys(startDate, todayDateKey) + 1
+        val currentDay = rawDay.coerceIn(1, 90)
+        val completedKeys = progress?.completedItemKeys.orEmpty().toSet()
+        val allDays = NtrcaStudyPlan90.allDays
+        val totalTasks = NtrcaStudyPlan90.totalTaskCount.coerceAtLeast(1)
+        val completedTasks = allDays.sumOf { d -> d.tasks.count { completedKeys.contains(it.key) } }
+        val completedDays = allDays.count { d -> d.tasks.isNotEmpty() && d.tasks.all { completedKeys.contains(it.key) } }
+        val pct = ((completedTasks.toFloat() / totalTasks.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        val todayPlanDay = NtrcaStudyPlan90.getDay(currentDay) ?: allDays.first()
+        Plan90Summary(
+            startDateKey = startDate,
+            currentDayNumber = currentDay,
+            completedKeys = completedKeys,
+            completedTasksCount = completedTasks,
+            totalTasksCount = NtrcaStudyPlan90.totalTaskCount,
+            completedDaysCount = completedDays,
+            progressPercent = pct,
+            todayPlanDay = todayPlanDay,
+            isLoaded = state is UiState.Success,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = Plan90Summary(startDateKey = todayDateKey),
+    )
 
     val monthSessionsState: StateFlow<UiState<List<StudySession>>> =
         _selectedMonthKey.flatMapLatest { monthKey ->
@@ -590,6 +644,104 @@ class StudyViewModel(
             repository.deleteSession(currentUserId, session, dailyTargetMinutes.value)
                 .onSuccess { _snackbarMessage.tryEmit("সেশনটি মুছে ফেলা হয়েছে।") }
                 .onFailure { _snackbarMessage.tryEmit("সেশন মোছা যায়নি।") }
+        }
+    }
+
+    // --- 90-Day Study Plan Actions ---
+
+    fun togglePlan90Item(item: PlanTaskItem) {
+        viewModelScope.launch {
+            repository.togglePlan90Item(
+                userId = currentUserId,
+                item = item,
+                dateKey = todayDateKey,
+                dailyTargetMinutes = dailyTargetMinutes.value,
+            ).onSuccess { completed ->
+                val msg = if (completed) {
+                    "সম্পন্ন হয়েছে! ${DateUtils.formatDurationCompactBn(item.estimatedMinutes)} যুক্ত হলো।"
+                } else {
+                    "টপিকটি আবার বাকি তালিকায় নেওয়া হয়েছে।"
+                }
+                _snackbarMessage.tryEmit(msg)
+            }.onFailure {
+                _snackbarMessage.tryEmit("৯০ দিনের প্ল্যান আপডেট করা যায়নি।")
+            }
+        }
+    }
+
+    fun completeAllTasksForDay(day: PlanDay) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.markPlanDayCompleted(
+                userId = currentUserId,
+                day = day,
+                dateKey = todayDateKey,
+                dailyTargetMinutes = dailyTargetMinutes.value,
+            ).onSuccess { added ->
+                if (added > 0) {
+                    _snackbarMessage.tryEmit("ডে-${DateUtils.toBengaliDigits(day.dayNumber)} এর সব টপিক সম্পন্ন হয়েছে!")
+                } else {
+                    _snackbarMessage.tryEmit("এই দিনের সব টপিক আগেই সম্পন্ন করা আছে।")
+                }
+            }.onFailure {
+                _snackbarMessage.tryEmit("সম্পন্ন চিহ্নিত করা যায়নি।")
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun setCurrentPlanDay(dayNumber: Int) {
+        val clamped = dayNumber.coerceIn(1, 90)
+        val newStartDate = DateUtils.shiftDateKey(todayDateKey, -(clamped - 1))
+        updatePlan90StartDate(newStartDate)
+    }
+
+    fun updatePlan90StartDate(startDateKey: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updatePlan90StartDate(currentUserId, startDateKey)
+                .onSuccess {
+                    _snackbarMessage.tryEmit("৯০ দিনের প্ল্যানের শুরুর তারিখ আপডেট হয়েছে।")
+                }
+                .onFailure {
+                    _snackbarMessage.tryEmit("তারিখ পরিবর্তন করা যায়নি।")
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun seedNtrcaDailyRoutines() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.seedNtrcaDailyRoutines(currentUserId)
+                .onSuccess {
+                    _snackbarMessage.tryEmit("৯০ দিনের প্ল্যান অনুযায়ী ৬টি দৈনিক রুটিন স্লট যোগ হয়েছে!")
+                }
+                .onFailure {
+                    _snackbarMessage.tryEmit("রুটিন স্লট যোগ করা যায়নি।")
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun pushDayPlanToTargets(day: PlanDay) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.pushDayPlanToTargets(
+                userId = currentUserId,
+                day = day,
+                dateKey = todayDateKey,
+                dailyTargetMinutes = dailyTargetMinutes.value,
+            ).onSuccess { count ->
+                if (count > 0) {
+                    _snackbarMessage.tryEmit("ডে-${DateUtils.toBengaliDigits(day.dayNumber)} এর ${DateUtils.toBengaliDigits(count)}টি টপিক আজকের টার্গেটে যোগ হয়েছে!")
+                } else {
+                    _snackbarMessage.tryEmit("এই দিনের টপিকগুলো আগেই আজকের টার্গেটে যোগ করা আছে।")
+                }
+            }.onFailure {
+                _snackbarMessage.tryEmit("টার্গেটে যোগ করা যায়নি।")
+            }
+            _isBusy.value = false
         }
     }
 

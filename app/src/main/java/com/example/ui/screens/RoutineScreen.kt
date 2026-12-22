@@ -33,6 +33,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,222 +50,294 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.PlanDay
+import com.example.data.PlanTaskItem
 import com.example.data.StudyRoutine
 import com.example.data.UiState
 import com.example.ui.theme.subjectAccentColor
 import com.example.util.DateUtils
+import com.example.viewmodel.Plan90Summary
 
 @Composable
 fun RoutineScreen(
     routinesState: UiState<List<StudyRoutine>>,
+    plan90Summary: Plan90Summary,
     onEditRoutine: (StudyRoutine) -> Unit,
     onDeleteRoutine: (StudyRoutine) -> Unit,
     onToggleReminder: (StudyRoutine, Boolean) -> Unit,
     onSeedStarters: () -> Unit,
     onAddRoutine: () -> Unit,
+    onTogglePlanTask: (PlanTaskItem) -> Unit,
+    onCompleteAllPlanDay: (PlanDay) -> Unit,
+    onPushPlanDayToTargets: (PlanDay) -> Unit,
+    onSetCurrentPlanDay: (Int) -> Unit,
+    onSeedNtrcaRoutines: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 0 = 90-Day Plan (default), 1 = Daily Time Slots
+    var selectedMode by remember { mutableIntStateOf(0) }
     // 0 = All days, 1..7 = Mon..Sun
     var selectedDayFilter by remember { mutableIntStateOf(0) }
 
-    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 680.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                Text(
-                    text = "পড়ার রুটিন",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Text(
-                    text = "প্রতিদিনের বিষয়ভিত্তিক সময়সূচি সাজিয়ে রাখুন",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+    if (selectedMode == 0) {
+        Plan90BrowserContent(
+            summary = plan90Summary,
+            onToggleTask = onTogglePlanTask,
+            onCompleteAllDay = onCompleteAllPlanDay,
+            onPushDayToTargets = onPushPlanDayToTargets,
+            onSetCurrentDay = onSetCurrentPlanDay,
+            onSeedNtrcaRoutines = onSeedNtrcaRoutines,
+            headerContent = {
+                item(key = "routine_header_plan") {
+                    RoutineModeHeader(
+                        selectedMode = selectedMode,
+                        onSelectMode = { selectedMode = it },
+                    )
+                }
+            },
+            modifier = modifier,
+        )
+    } else {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 680.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    RoutineModeHeader(
+                        selectedMode = selectedMode,
+                        onSelectMode = { selectedMode = it },
+                    )
+                }
 
-            // Summary Card
-            item {
-                val allRoutines = (routinesState as? UiState.Success)?.data.orEmpty()
-                val activeRoutines = allRoutines.filter { it.active }
-                val todayDow = DateUtils.dayOfWeekMonToSun()
-                val filteredMinutes = activeRoutines
-                    .filter { if (selectedDayFilter == 0) it.daysOfWeek.contains(todayDow) else it.daysOfWeek.contains(selectedDayFilter) }
-                    .sumOf { it.durationMinutes }
+                // Summary Card
+                item {
+                    val allRoutines = (routinesState as? UiState.Success)?.data.orEmpty()
+                    val activeRoutines = allRoutines.filter { it.active }
+                    val todayDow = DateUtils.dayOfWeekMonToSun()
+                    val filteredMinutes = activeRoutines
+                        .filter { if (selectedDayFilter == 0) it.daysOfWeek.contains(todayDow) else it.daysOfWeek.contains(selectedDayFilter) }
+                        .sumOf { it.durationMinutes }
 
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (selectedDayFilter == 0) "আজকের নির্ধারিত সময়" else "${DateUtils.bengaliWeekDaysFull[selectedDayFilter - 1]}র সময়সূচি",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                            Text(
-                                text = DateUtils.formatDurationBn(filteredMinutes),
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surface,
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = DateUtils.toBengaliDigits(activeRoutines.size),
-                                    style = MaterialTheme.typography.titleLarge,
+                                    text = if (selectedDayFilter == 0) "আজকের নির্ধারিত সময়" else "${DateUtils.bengaliWeekDaysFull[selectedDayFilter - 1]}র সময়সূচি",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                                Text(
+                                    text = DateUtils.formatDurationBn(filteredMinutes),
+                                    style = MaterialTheme.typography.headlineMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold,
                                 )
-                                Text(
-                                    text = "মোট স্লট",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = DateUtils.toBengaliDigits(activeRoutines.size),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "মোট স্লট",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // Day Filter Strip
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = selectedDayFilter == 0,
-                        onClick = { selectedDayFilter = 0 },
-                        label = { Text("সব দিন") },
-                    )
-                    DateUtils.bengaliWeekDaysShort.forEachIndexed { idx, label ->
-                        val dayNum = idx + 1
+                // Day Filter Strip
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         FilterChip(
-                            selected = selectedDayFilter == dayNum,
-                            onClick = { selectedDayFilter = dayNum },
-                            label = { Text(label) },
+                            selected = selectedDayFilter == 0,
+                            onClick = { selectedDayFilter = 0 },
+                            label = { Text("সব দিন") },
                         )
-                    }
-                }
-            }
-
-            when (routinesState) {
-                is UiState.Loading -> {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 32.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator()
+                        DateUtils.bengaliWeekDaysShort.forEachIndexed { idx, label ->
+                            val dayNum = idx + 1
+                            FilterChip(
+                                selected = selectedDayFilter == dayNum,
+                                onClick = { selectedDayFilter = dayNum },
+                                label = { Text(label) },
+                            )
                         }
                     }
                 }
 
-                is UiState.Error -> {
-                    item { ErrorBannerCard(routinesState.message) }
-                }
-
-                is UiState.Success -> {
-                    val filtered = if (selectedDayFilter == 0) {
-                        routinesState.data
-                    } else {
-                        routinesState.data.filter { it.daysOfWeek.contains(selectedDayFilter) }
+                when (routinesState) {
+                    is UiState.Loading -> {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 32.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator()
+                            }
+                        }
                     }
 
-                    if (routinesState.data.isEmpty()) {
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(22.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                    is UiState.Error -> {
+                        item { ErrorBannerCard(routinesState.message) }
+                    }
+
+                    is UiState.Success -> {
+                        val filtered = if (selectedDayFilter == 0) {
+                            routinesState.data
+                        } else {
+                            routinesState.data.filter { it.daysOfWeek.contains(selectedDayFilter) }
+                        }
+
+                        if (routinesState.data.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(36.dp),
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Text("এখনো কোনো রুটিন তৈরি হয়নি", style = MaterialTheme.typography.titleMedium)
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        "নিয়মিত পড়ার জন্য আপনার নিজস্ব রুটিন যোগ করুন বা আদর্শ চাকুরী প্রস্তুতির রুটিন বেছে নিন।",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Spacer(modifier = Modifier.height(14.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Button(
-                                            onClick = onSeedStarters,
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier.height(48.dp),
-                                        ) {
-                                            Text("আদর্শ রুটিন")
-                                        }
-                                        Button(
-                                            onClick = onAddRoutine,
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .testTag("empty_add_routine_button"),
-                                        ) {
-                                            Text("নতুন যোগ")
+                                    Column(
+                                        modifier = Modifier.padding(22.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(36.dp),
+                                        )
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Text("এখনো কোনো রুটিন তৈরি হয়নি", style = MaterialTheme.typography.titleMedium)
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            "৯০ দিনের প্ল্যান অনুযায়ী ৬টি রুটিন স্লট যোগ করুন অথবা নিজে তৈরি করুন।",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(modifier = Modifier.height(14.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Button(
+                                                onClick = onSeedNtrcaRoutines,
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier.height(48.dp),
+                                            ) {
+                                                Text("প্ল্যান স্লট সেট")
+                                            }
+                                            Button(
+                                                onClick = onAddRoutine,
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("empty_add_routine_button"),
+                                            ) {
+                                                Text("নতুন যোগ")
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    } else if (filtered.isEmpty()) {
-                        item {
-                            EmptyHintCard(
-                                icon = Icons.Rounded.Schedule,
-                                title = "এই দিনে কোনো রুটিন নেই",
-                                subtitle = "অন্য দিন নির্বাচন করুন অথবা নতুন পড়ার স্লট যুক্ত করুন।",
-                            )
-                        }
-                    } else {
-                        items(filtered, key = { "manage_r_${it.id}" }) { routine ->
-                            ManageRoutineCard(
-                                routine = routine,
-                                onEdit = { onEditRoutine(routine) },
-                                onDelete = { onDeleteRoutine(routine) },
-                                onToggleReminder = { onToggleReminder(routine, !routine.reminderEnabled) },
-                            )
+                        } else if (filtered.isEmpty()) {
+                            item {
+                                EmptyHintCard(
+                                    icon = Icons.Rounded.Schedule,
+                                    title = "এই দিনে কোনো রুটিন নেই",
+                                    subtitle = "অন্য দিন নির্বাচন করুন অথবা নতুন পড়ার স্লট যুক্ত করুন।",
+                                )
+                            }
+                        } else {
+                            items(filtered, key = { "manage_r_${it.id}" }) { routine ->
+                                ManageRoutineCard(
+                                    routine = routine,
+                                    onEdit = { onEditRoutine(routine) },
+                                    onDelete = { onDeleteRoutine(routine) },
+                                    onToggleReminder = { onToggleReminder(routine, !routine.reminderEnabled) },
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            item { Spacer(modifier = Modifier.height(80.dp)) }
+                item { Spacer(modifier = Modifier.height(80.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoutineModeHeader(
+    selectedMode: Int,
+    onSelectMode: (Int) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column {
+            Text(
+                text = "পড়ার রুটিন",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = if (selectedMode == 0) {
+                    "১৯তম শিক্ষক নিবন্ধন ৯০ দিনের সম্পূর্ণ সিলেবাস ও পৃষ্ঠা নম্বর"
+                } else {
+                    "প্রতিদিনের বিষয়ভিত্তিক সময়সূচি ও রিমাইন্ডার স্লট"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SegmentedButton(
+                selected = selectedMode == 0,
+                onClick = { onSelectMode(0) },
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("routine_mode_plan90"),
+            ) {
+                Text("৯০ দিনের প্ল্যান", maxLines = 1)
+            }
+            SegmentedButton(
+                selected = selectedMode == 1,
+                onClick = { onSelectMode(1) },
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("routine_mode_slots"),
+            ) {
+                Text("দৈনিক সময়সূচি", maxLines = 1)
+            }
         }
     }
 }

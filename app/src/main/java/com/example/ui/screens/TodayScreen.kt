@@ -67,6 +67,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.DailyStudyLog
+import com.example.data.PlanDay
+import com.example.data.PlanTaskItem
 import com.example.data.StudyRoutine
 import com.example.data.StudyTarget
 import com.example.data.TargetPriority
@@ -76,6 +78,7 @@ import com.example.ui.components.WeeklyProgressCard
 import com.example.ui.theme.subjectAccentColor
 import com.example.util.DateUtils
 import com.example.viewmodel.MonthlySummary
+import com.example.viewmodel.Plan90Summary
 import com.example.viewmodel.StreakStats
 import com.example.viewmodel.WeeklySummary
 
@@ -88,6 +91,7 @@ fun TodayScreen(
     streakStats: StreakStats,
     weeklySummary: WeeklySummary,
     monthlySummary: MonthlySummary,
+    plan90Summary: Plan90Summary,
     onOpenTimer: () -> Unit,
     onOpenQuickLog: () -> Unit,
     onOpenAddTarget: () -> Unit,
@@ -96,6 +100,8 @@ fun TodayScreen(
     onToggleRoutineDone: (StudyRoutine) -> Unit,
     onToggleTargetDone: (StudyTarget) -> Unit,
     onDeleteTarget: (StudyTarget) -> Unit,
+    onTogglePlanTask: (PlanTaskItem) -> Unit,
+    onCompleteAllTodayPlan: (PlanDay) -> Unit,
     onNavigateToRoutine: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -208,6 +214,16 @@ fun TodayScreen(
             // Weekly Target Hours & 7-day Progress Card
             item {
                 WeeklyProgressCard(summary = weeklySummary)
+            }
+
+            // Today's 90-Day NTRCA Plan Card
+            item(key = "today_plan90_card") {
+                TodayPlan90Card(
+                    summary = plan90Summary,
+                    onToggleTask = onTogglePlanTask,
+                    onCompleteAll = { onCompleteAllTodayPlan(plan90Summary.todayPlanDay) },
+                    onOpenFullPlan = onNavigateToRoutine,
+                )
             }
 
             // Section Header: Today's Routine
@@ -832,6 +848,113 @@ fun EmptyHintCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodayPlan90Card(
+    summary: Plan90Summary,
+    onToggleTask: (PlanTaskItem) -> Unit,
+    onCompleteAll: () -> Unit,
+    onOpenFullPlan: () -> Unit,
+) {
+    val day = summary.todayPlanDay
+    val total = day.tasks.size
+    val done = day.tasks.count { summary.completedKeys.contains(it.key) }
+    val allDone = total > 0 && done == total
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                        ) {
+                            Text(
+                                text = "ডে ${DateUtils.toBengaliDigits(day.dayNumber)}/৯০",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (day.isRevisionDay) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                            ) {
+                                Text(
+                                    text = "রিভিশন ডে",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "আজকের ৯০ দিনের প্ল্যান",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "মোট অগ্রগতি: ${DateUtils.toBengaliDigits(summary.completedTasksCount)}/${DateUtils.toBengaliDigits(summary.totalTasksCount)} (${DateUtils.toBengaliDigits(summary.progressPercent)}%) • আজ ${DateUtils.toBengaliDigits(done)}/${DateUtils.toBengaliDigits(total)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = onOpenFullPlan,
+                    modifier = Modifier.testTag("today_open_plan90_button"),
+                ) {
+                    Text("সব ৯০ দিন")
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                day.tasks.forEach { task ->
+                    PlanTaskRow(
+                        task = task,
+                        isCompleted = summary.completedKeys.contains(task.key),
+                        onToggle = { onToggleTask(task) },
+                    )
+                }
+            }
+
+            if (!allDone) {
+                FilledTonalButton(
+                    onClick = onCompleteAll,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("today_plan90_complete_all_button"),
+                ) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("ডে-${DateUtils.toBengaliDigits(day.dayNumber)} এর সব টপিক সম্পন্ন চিহ্নিত করুন")
+                }
             }
         }
     }

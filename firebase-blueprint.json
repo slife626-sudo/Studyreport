@@ -153,6 +153,29 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StudyPlanProgress": {
+      "title": "StudyPlanProgress",
+      "description": "Tracks user progress across a multi-day structured study plan such as the 90-day NTRCA plan.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "planId": { "type": "string" },
+        "active": { "type": "boolean" },
+        "startDateKey": { "type": "string", "description": "ISO date YYYY-MM-DD when user started Day 1." },
+        "completedItemKeys": { "type": "array", "description": "Completed topic keys (e.g., d1_0, d1_1)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "planId",
+        "active",
+        "startDateKey",
+        "completedItemKeys",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -175,6 +198,10 @@
     "/users/{userId}/sessions/{sessionId}": {
       "schema": { "$ref": "#/entities/StudySession" },
       "description": "User individual logged study sessions."
+    },
+    "/users/{userId}/study_plans/{planId}": {
+      "schema": { "$ref": "#/entities/StudyPlanProgress" },
+      "description": "User progress for structured multi-day study plans."
     }
   }
 }

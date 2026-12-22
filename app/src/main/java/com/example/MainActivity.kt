@@ -175,6 +175,7 @@ private fun ProstutiAuthenticatedShell(
     val monthlySummary by viewModel.monthlySummary.collectAsStateWithLifecycle()
     val monthSessionsState by viewModel.monthSessionsState.collectAsStateWithLifecycle()
     val timerState by viewModel.timerState.collectAsStateWithLifecycle()
+    val plan90Summary by viewModel.plan90Summary.collectAsStateWithLifecycle()
 
     val profile = (profileState as? UiState.Success)?.data
 
@@ -417,6 +418,7 @@ private fun ProstutiAuthenticatedShell(
                         streakStats = streakStats,
                         weeklySummary = weeklySummary,
                         monthlySummary = monthlySummary,
+                        plan90Summary = plan90Summary,
                         onOpenTimer = { showFocusTimer = true },
                         onOpenQuickLog = { showQuickLogDialog = true },
                         onOpenAddTarget = { showAddTargetDialog = true },
@@ -425,17 +427,25 @@ private fun ProstutiAuthenticatedShell(
                         onToggleRoutineDone = { viewModel.toggleRoutineDoneToday(it) },
                         onToggleTargetDone = { viewModel.toggleTargetCompleted(it) },
                         onDeleteTarget = { viewModel.deleteTarget(it) },
+                        onTogglePlanTask = { viewModel.togglePlan90Item(it) },
+                        onCompleteAllTodayPlan = { viewModel.completeAllTasksForDay(it) },
                         onNavigateToRoutine = { currentTab = AppTab.ROUTINE },
                         modifier = Modifier.weight(1f),
                     )
 
                     AppTab.ROUTINE -> RoutineScreen(
                         routinesState = routinesState,
+                        plan90Summary = plan90Summary,
                         onEditRoutine = { editingRoutine = it },
                         onDeleteRoutine = { viewModel.deleteRoutine(it.id) },
                         onToggleReminder = { routine, enabled -> viewModel.toggleRoutineReminder(routine, enabled) },
                         onSeedStarters = { viewModel.seedStarterRoutines() },
                         onAddRoutine = { showAddRoutineDialog = true },
+                        onTogglePlanTask = { viewModel.togglePlan90Item(it) },
+                        onCompleteAllPlanDay = { viewModel.completeAllTasksForDay(it) },
+                        onPushPlanDayToTargets = { viewModel.pushDayPlanToTargets(it) },
+                        onSetCurrentPlanDay = { viewModel.setCurrentPlanDay(it) },
+                        onSeedNtrcaRoutines = { viewModel.seedNtrcaDailyRoutines() },
                         modifier = Modifier.weight(1f),
                     )
 

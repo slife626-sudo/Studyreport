@@ -52,6 +52,40 @@ object DateUtils {
         return isoDateFormat.get()!!.format(cal.time)
     }
 
+    fun shiftDateKey(dateKey: String, deltaDays: Int): String {
+        val cal = parseDateKey(dateKey)
+        cal.add(Calendar.DAY_OF_YEAR, deltaDays)
+        return isoDateFormat.get()!!.format(cal.time)
+    }
+
+    fun daysBetweenDateKeys(startKey: String, endKey: String): Int {
+        val startCal = parseDateKey(startKey)
+        val endCal = parseDateKey(endKey)
+        val diffMillis = endCal.timeInMillis - startCal.timeInMillis
+        return (diffMillis / 86_400_000L).toInt()
+    }
+
+    fun parseDateKey(dateKey: String): Calendar {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 12)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val parts = dateKey.split("-")
+        if (parts.size == 3) {
+            val year = parts[0].toIntOrNull()
+            val month = parts[1].toIntOrNull()
+            val day = parts[2].toIntOrNull()
+            if (year != null && month != null && day != null && month in 1..12 && day in 1..31) {
+                cal.set(Calendar.YEAR, year)
+                cal.set(Calendar.MONTH, month - 1)
+                cal.set(Calendar.DAY_OF_MONTH, day)
+            }
+        }
+        return cal
+    }
+
     fun shiftMonthKey(monthKey: String, deltaMonths: Int): String {
         val cal = parseMonthKey(monthKey)
         cal.add(Calendar.MONTH, deltaMonths)

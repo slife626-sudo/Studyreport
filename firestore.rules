@@ -113,6 +113,17 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidStudyPlanProgress(data, userId, planId) {
+      return data.userId is string && data.userId == userId &&
+        data.planId is string && data.planId == planId &&
+        data.active is bool &&
+        isValidDateKey(data.startDateKey) &&
+        data.completedItemKeys is list && data.completedItemKeys.size() <= 500 &&
+        (data.completedItemKeys.size() == 0 || data.completedItemKeys[0] is string) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // --- Collection Rules ---
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -273,6 +284,36 @@ service cloud.firestore {
           ]);
 
         allow delete: if isOwner(userId) && isValidId(sessionId);
+      }
+
+      // Structured multi-day study plans (e.g., ntrca_90_days)
+      match /study_plans/{planId} {
+        allow get: if isOwner(userId) && isValidId(planId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(planId) &&
+          incoming().keys().hasAll([
+            'userId', 'planId', 'active', 'startDateKey', 'completedItemKeys',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'planId', 'active', 'startDateKey', 'completedItemKeys',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidStudyPlanProgress(incoming(), userId, planId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(planId) &&
+          isValidStudyPlanProgress(incoming(), userId, planId) &&
+          incoming().userId == existing().userId &&
+          incoming().planId == existing().planId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'active', 'startDateKey', 'completedItemKeys', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(planId);
       }
     }
   }
