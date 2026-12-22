@@ -36,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.attemptAutoSignIn
+import com.example.auth.onGoogleIdFallbackClicked
 import com.example.auth.onGoogleSignInClicked
 import com.example.ui.theme.PrimaryTeal
 import com.example.ui.theme.SecondaryAmber
@@ -271,6 +273,35 @@ fun AuthScreen(
                             text = stringResource(R.string.sign_in_with_google),
                             style = MaterialTheme.typography.titleMedium,
                         )
+                    }
+                }
+
+                AnimatedVisibility(visible = errorMessage != null && !isLoading && !isCheckingAuto) {
+                    TextButton(
+                        onClick = {
+                            errorMessage = null
+                            isLoading = true
+                            onGoogleIdFallbackClicked(
+                                context = context,
+                                onAuthSuccess = {
+                                    isLoading = false
+                                    onAuthSuccess()
+                                },
+                                onAuthError = { msg ->
+                                    isLoading = false
+                                    errorMessage = msg
+                                },
+                                scope = scope,
+                                onAuthCancelled = {
+                                    isLoading = false
+                                },
+                            )
+                        },
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .testTag("google_sign_in_fallback_button"),
+                    ) {
+                        Text("বিকল্প পদ্ধতিতে Google সাইন ইন চেষ্টা করুন")
                     }
                 }
 

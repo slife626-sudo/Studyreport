@@ -91,6 +91,36 @@ fun attemptAutoSignIn(
     }
 }
 
+private fun getAppSigningSha1(context: Context): String {
+    return try {
+        val pm = context.packageManager
+        val certBytes = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(
+                context.packageName,
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES,
+            )
+            info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+                ?: info.signingInfo?.signingCertificateHistory?.firstOrNull()?.toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(
+                context.packageName,
+                android.content.pm.PackageManager.GET_SIGNATURES,
+            ).signatures?.firstOrNull()?.toByteArray()
+        } ?: return "unknown"
+        val digest = java.security.MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.joinToString(":") { "%02X".format(it) }
+    } catch (e: Exception) {
+        "error:${e.javaClass.simpleName}"
+    }
+}
+
+private fun formatAuthDiagnostic(context: Context, clientId: String, header: String, detail: String): String {
+    val sha1 = getAppSigningSha1(context)
+    val clientTail = if (clientId.length > 28) "...${clientId.takeLast(28)}" else clientId
+    return "$header\n$detail\n\nAPK: ${context.packageName}\nSHA-1: $sha1\nWebID: $clientTail"
+}
+
 fun onGoogleSignInClicked(
     context: Context,
     credentialManager: CredentialManager,
@@ -107,10 +137,69 @@ fun onGoogleSignInClicked(
         onAuthError(context.getString(R.string.error_sign_in_missing_config))
         return
     }
+    val activeManager = CredentialManager.create(activity)
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
         .build()
+    performGoogleCredentialSignIn(
+        activity = activity,
+        credentialManager = activeManager,
+        request = request,
+        clientId = clientId,
+        scope = scope,
+        onAuthSuccess = onAuthSuccess,
+        onAuthError = onAuthError,
+        onAuthCancelled = onAuthCancelled,
+    )
+}
+
+fun onGoogleIdFallbackClicked(
+    context: Context,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    scope: CoroutineScope,
+    onAuthCancelled: () -> Unit = {},
+) {
+    val activity = context.findActivity() ?: run {
+        onAuthError("সাইন ইন চালু করতে Activity পাওয়া যায়নি।")
+        return
+    }
+    val clientId = resolveDefaultWebClientId(context) ?: run {
+        onAuthError(context.getString(R.string.error_sign_in_missing_config))
+        return
+    }
+    val activeManager = CredentialManager.create(activity)
+    val googleIdOption = GetGoogleIdOption.Builder()
+        .setFilterByAuthorizedAccounts(false)
+        .setServerClientId(clientId)
+        .setAutoSelectEnabled(false)
+        .build()
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(googleIdOption)
+        .build()
+    performGoogleCredentialSignIn(
+        activity = activity,
+        credentialManager = activeManager,
+        request = request,
+        clientId = clientId,
+        scope = scope,
+        onAuthSuccess = onAuthSuccess,
+        onAuthError = onAuthError,
+        onAuthCancelled = onAuthCancelled,
+    )
+}
+
+private fun performGoogleCredentialSignIn(
+    activity: Activity,
+    credentialManager: CredentialManager,
+    request: GetCredentialRequest,
+    clientId: String,
+    scope: CoroutineScope,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    onAuthCancelled: () -> Unit,
+) {
     scope.launch {
         try {
             val credential = credentialManager.getCredential(activity, request).credential
@@ -119,28 +208,44 @@ fun onGoogleSignInClicked(
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
                 onAuthSuccess()
             } else {
-                onAuthError("অপ্রত্যাশিত অ্যাকাউন্ট তথ্য পাওয়া গেছে।")
+                onAuthError("অপ্রত্যাশিত অ্যাকাউন্ট তথ্য পাওয়া গেছে (${credential.type})।")
             }
         } catch (e: GetCredentialCancellationException) {
             val rawMsg = e.message.orEmpty().trim()
             Log.w(AUTH_TAG, "Google Sign-In flow cancelled/interrupted: $rawMsg", e)
             val detail = rawMsg.ifBlank { "অ্যাকাউন্ট নির্বাচনের পর সাইন ইন বাতিল হয়েছে।" }
-            onAuthError("সাইন ইন সম্পন্ন হয়নি (GetCredentialCancellationException):\n$detail")
+            onAuthError(
+                formatAuthDiagnostic(
+                    context = activity,
+                    clientId = clientId,
+                    header = "সাইন ইন সম্পন্ন হয়নি (GetCredentialCancellationException):",
+                    detail = detail,
+                ),
+            )
         } catch (e: androidx.credentials.exceptions.GetCredentialException) {
             val detail = listOfNotNull(e.type.takeIf { it.isNotBlank() }, e.message?.takeIf { it.isNotBlank() })
                 .joinToString(" — ")
             Log.e(AUTH_TAG, "GetCredentialException: $detail", e)
-            val lower = detail.lowercase()
-            if (lower.contains("developer") || lower.contains("28444") || lower.contains("10:") || lower.contains("signature") || lower.contains("reauth")) {
-                onAuthError("সাইন ইন অনুমোদন ব্যর্থ হয়েছে (SHA-1 বা OAuth কনফিগারেশন মিলছে না)।\n$detail")
-            } else {
-                onAuthError(detail.ifBlank { "সাইন ইন সম্পন্ন করা যায়নি।" })
-            }
+            onAuthError(
+                formatAuthDiagnostic(
+                    context = activity,
+                    clientId = clientId,
+                    header = "সাইন ইন অনুমোদন ব্যর্থ হয়েছে:",
+                    detail = detail.ifBlank { "সাইন ইন সম্পন্ন করা যায়নি।" },
+                ),
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            onAuthError("${e.javaClass.simpleName}: ${e.localizedMessage ?: "সাইন ইন সম্পন্ন করা যায়নি।"}")
+            onAuthError(
+                formatAuthDiagnostic(
+                    context = activity,
+                    clientId = clientId,
+                    header = "সাইন ইন ত্রুটি (${e.javaClass.simpleName}):",
+                    detail = e.localizedMessage ?: "সাইন ইন সম্পন্ন করা যায়নি।",
+                ),
+            )
         }
     }
 }
