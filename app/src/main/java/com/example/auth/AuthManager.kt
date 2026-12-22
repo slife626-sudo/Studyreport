@@ -122,16 +122,10 @@ fun onGoogleSignInClicked(
                 onAuthError("অপ্রত্যাশিত অ্যাকাউন্ট তথ্য পাওয়া গেছে।")
             }
         } catch (e: GetCredentialCancellationException) {
-            val rawMsg = e.message.orEmpty()
+            val rawMsg = e.message.orEmpty().trim()
             Log.w(AUTH_TAG, "Google Sign-In flow cancelled/interrupted: $rawMsg", e)
-            val lower = rawMsg.lowercase()
-            val isExplicitUserCancel = rawMsg.isBlank() ||
-                (lower.contains("cancel") && !lower.contains("developer") && !lower.contains("reauth") && !lower.contains("failed"))
-            if (isExplicitUserCancel) {
-                onAuthCancelled()
-            } else {
-                onAuthError("Google Sign-In সম্পন্ন হয়নি: $rawMsg")
-            }
+            val detail = rawMsg.ifBlank { "অ্যাকাউন্ট নির্বাচনের পর সাইন ইন বাতিল হয়েছে।" }
+            onAuthError("সাইন ইন সম্পন্ন হয়নি (GetCredentialCancellationException):\n$detail")
         } catch (e: androidx.credentials.exceptions.GetCredentialException) {
             val detail = listOfNotNull(e.type.takeIf { it.isNotBlank() }, e.message?.takeIf { it.isNotBlank() })
                 .joinToString(" — ")
@@ -146,7 +140,7 @@ fun onGoogleSignInClicked(
             throw e
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "সাইন ইন সম্পন্ন করা যায়নি।")
+            onAuthError("${e.javaClass.simpleName}: ${e.localizedMessage ?: "সাইন ইন সম্পন্ন করা যায়নি।"}")
         }
     }
 }

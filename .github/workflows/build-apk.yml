@@ -89,6 +89,26 @@ jobs:
           else
             echo "::warning::app/google-services.json is missing. APK will compile, but Google Sign-In and Firebase require committing app/google-services.json or setting the GOOGLE_SERVICES_JSON secret."
           fi
+          if [ -f app/google-services.json ]; then
+            python3 - <<'PY'
+          import json
+          with open("app/google-services.json") as f:
+              data = json.load(f)
+          target = "com.aistudio.prostuti.kbmvxq"
+          found = False
+          for c in data.get("client", []):
+              pkg = c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              if pkg == target:
+                  found = True
+                  sha1s = [o.get("android_info", {}).get("certificate_hash") for o in c.get("oauth_client", []) if o.get("client_type") == 1]
+                  has_web = any(o.get("client_type") == 3 for o in c.get("oauth_client", []))
+                  print(f"Found {target} in google-services.json")
+                  print(f"Registered SHA-1 hashes: {sha1s}")
+                  print(f"Has Web OAuth client (type 3): {has_web}")
+          if not found:
+              print(f"::warning::{target} not found in app/google-services.json!")
+          PY
+          fi
 
       - name: Build Debug APK
         run: |
