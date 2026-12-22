@@ -122,8 +122,26 @@ fun onGoogleSignInClicked(
                 onAuthError("অপ্রত্যাশিত অ্যাকাউন্ট তথ্য পাওয়া গেছে।")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val rawMsg = e.message.orEmpty()
+            Log.w(AUTH_TAG, "Google Sign-In flow cancelled/interrupted: $rawMsg", e)
+            val lower = rawMsg.lowercase()
+            val isExplicitUserCancel = rawMsg.isBlank() ||
+                (lower.contains("cancel") && !lower.contains("developer") && !lower.contains("reauth") && !lower.contains("failed"))
+            if (isExplicitUserCancel) {
+                onAuthCancelled()
+            } else {
+                onAuthError("Google Sign-In সম্পন্ন হয়নি: $rawMsg")
+            }
+        } catch (e: androidx.credentials.exceptions.GetCredentialException) {
+            val detail = listOfNotNull(e.type.takeIf { it.isNotBlank() }, e.message?.takeIf { it.isNotBlank() })
+                .joinToString(" — ")
+            Log.e(AUTH_TAG, "GetCredentialException: $detail", e)
+            val lower = detail.lowercase()
+            if (lower.contains("developer") || lower.contains("28444") || lower.contains("10:") || lower.contains("signature") || lower.contains("reauth")) {
+                onAuthError("সাইন ইন অনুমোদন ব্যর্থ হয়েছে (SHA-1 বা OAuth কনফিগারেশন মিলছে না)।\n$detail")
+            } else {
+                onAuthError(detail.ifBlank { "সাইন ইন সম্পন্ন করা যায়নি।" })
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
