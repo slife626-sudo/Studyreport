@@ -4,6 +4,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.DailyStudyLog
+import com.example.data.NEED_PLAN_ID
+import com.example.data.NTRCA_PLAN_ID
+import com.example.data.NeedEnglishPlan90
 import com.example.data.NtrcaStudyPlan90
 import com.example.data.PlanDay
 import com.example.data.PlanTaskItem
@@ -172,34 +175,56 @@ class StudyViewModel(
         plan90ProgressState,
         dailyTargetMinutes,
     ) { state, dailyTarget ->
-        val progress = (state as? UiState.Success)?.data
-        val startDate = progress?.startDateKey?.takeIf { it.length == 10 } ?: todayDateKey
-        val rawDay = DateUtils.daysBetweenDateKeys(startDate, todayDateKey) + 1
-        val currentDay = rawDay.coerceIn(1, 90)
-        val completedKeys = progress?.completedItemKeys.orEmpty().toSet()
-        val allDays = NtrcaStudyPlan90.allDays
-        val totalTasks = NtrcaStudyPlan90.totalTaskCount.coerceAtLeast(1)
-        val completedTasks = allDays.sumOf { d -> d.tasks.count { completedKeys.contains(it.key) } }
-        val completedDays = allDays.count { d -> d.tasks.isNotEmpty() && d.tasks.all { completedKeys.contains(it.key) } }
-        val pct = ((completedTasks.toFloat() / totalTasks.toFloat()) * 100f).toInt().coerceIn(0, 100)
-        val basePlanDay = NtrcaStudyPlan90.getDay(currentDay) ?: allDays.first()
-        val todayPlanDay = basePlanDay.copy(tasks = allocateDailyTarget(basePlanDay.tasks, dailyTarget))
-        Plan90Summary(
-            startDateKey = startDate,
-            currentDayNumber = currentDay,
-            completedKeys = completedKeys,
-            completedTasksCount = completedTasks,
-            totalTasksCount = NtrcaStudyPlan90.totalTaskCount,
-            completedDaysCount = completedDays,
-            progressPercent = pct,
-            todayPlanDay = todayPlanDay,
-            isLoaded = state is UiState.Success,
-        )
+        val summary = buildPlanSummary(state, NtrcaStudyPlan90.allDays)
+        val day = summary.todayPlanDay
+        summary.copy(todayPlanDay = day.copy(tasks = allocateDailyTarget(day.tasks, dailyTarget)))
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
         initialValue = Plan90Summary(startDateKey = todayDateKey),
     )
+
+    // No document exists until the first topic is ticked (or a day is chosen), so the plan
+    // waits on day 1 until the user actually starts it.
+    val needPlanSummary: StateFlow<Plan90Summary> =
+        repository.observePlan90(currentUserId, NEED_PLAN_ID)
+            .toUiState("NEED ইংরেজি প্ল্যান লোড করা যায়নি।")
+            .map { state -> buildPlanSummary(state, NeedEnglishPlan90.allDays) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                initialValue = Plan90Summary(
+                    startDateKey = todayDateKey,
+                    totalTasksCount = NeedEnglishPlan90.totalTaskCount,
+                    todayPlanDay = NeedEnglishPlan90.allDays.first(),
+                ),
+            )
+
+    private fun buildPlanSummary(
+        state: UiState<StudyPlanProgress?>,
+        allDays: List<PlanDay>,
+    ): Plan90Summary {
+        val progress = (state as? UiState.Success)?.data
+        val startDate = progress?.startDateKey?.takeIf { it.length == 10 } ?: todayDateKey
+        val rawDay = DateUtils.daysBetweenDateKeys(startDate, todayDateKey) + 1
+        val currentDay = rawDay.coerceIn(1, 90)
+        val completedKeys = progress?.completedItemKeys.orEmpty().toSet()
+        val totalTasks = allDays.sumOf { it.tasks.size }
+        val completedTasks = allDays.sumOf { d -> d.tasks.count { completedKeys.contains(it.key) } }
+        val completedDays = allDays.count { d -> d.tasks.isNotEmpty() && d.tasks.all { completedKeys.contains(it.key) } }
+        val pct = ((completedTasks.toFloat() / totalTasks.coerceAtLeast(1).toFloat()) * 100f).toInt().coerceIn(0, 100)
+        return Plan90Summary(
+            startDateKey = startDate,
+            currentDayNumber = currentDay,
+            completedKeys = completedKeys,
+            completedTasksCount = completedTasks,
+            totalTasksCount = totalTasks,
+            completedDaysCount = completedDays,
+            progressPercent = pct,
+            todayPlanDay = allDays.firstOrNull { it.dayNumber == currentDay } ?: allDays.first(),
+            isLoaded = state is UiState.Success,
+        )
+    }
 
     val monthSessionsState: StateFlow<UiState<List<StudySession>>> =
         _selectedMonthKey.flatMapLatest { monthKey ->
@@ -655,13 +680,14 @@ class StudyViewModel(
 
     // --- 90-Day Study Plan Actions ---
 
-    fun togglePlan90Item(item: PlanTaskItem) {
+    fun togglePlan90Item(item: PlanTaskItem, planId: String = NTRCA_PLAN_ID) {
         viewModelScope.launch {
             repository.togglePlan90Item(
                 userId = currentUserId,
                 item = item,
                 dateKey = todayDateKey,
                 dailyTargetMinutes = dailyTargetMinutes.value,
+                planId = planId,
             ).onSuccess { completed ->
                 val msg = if (completed) {
                     "সম্পন্ন হয়েছে! ${DateUtils.formatDurationCompactBn(item.estimatedMinutes)} যুক্ত হলো।"
@@ -675,7 +701,7 @@ class StudyViewModel(
         }
     }
 
-    fun completeAllTasksForDay(day: PlanDay) {
+    fun completeAllTasksForDay(day: PlanDay, planId: String = NTRCA_PLAN_ID) {
         viewModelScope.launch {
             _isBusy.value = true
             repository.markPlanDayCompleted(
@@ -683,6 +709,7 @@ class StudyViewModel(
                 day = day,
                 dateKey = todayDateKey,
                 dailyTargetMinutes = dailyTargetMinutes.value,
+                planId = planId,
             ).onSuccess { added ->
                 if (added > 0) {
                     _snackbarMessage.tryEmit("ডে-${DateUtils.toBengaliDigits(day.dayNumber)} এর সব টপিক সম্পন্ন হয়েছে!")
@@ -696,16 +723,16 @@ class StudyViewModel(
         }
     }
 
-    fun setCurrentPlanDay(dayNumber: Int) {
+    fun setCurrentPlanDay(dayNumber: Int, planId: String = NTRCA_PLAN_ID) {
         val clamped = dayNumber.coerceIn(1, 90)
         val newStartDate = DateUtils.shiftDateKey(todayDateKey, -(clamped - 1))
-        updatePlan90StartDate(newStartDate)
+        updatePlan90StartDate(newStartDate, planId)
     }
 
-    fun updatePlan90StartDate(startDateKey: String) {
+    fun updatePlan90StartDate(startDateKey: String, planId: String = NTRCA_PLAN_ID) {
         viewModelScope.launch {
             _isBusy.value = true
-            repository.updatePlan90StartDate(currentUserId, startDateKey)
+            repository.updatePlan90StartDate(currentUserId, startDateKey, planId)
                 .onSuccess {
                     _snackbarMessage.tryEmit("৯০ দিনের প্ল্যানের শুরুর তারিখ আপডেট হয়েছে।")
                 }

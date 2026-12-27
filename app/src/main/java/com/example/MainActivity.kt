@@ -62,6 +62,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.signOutUser
+import com.example.data.NEED_PLAN_ID
 import com.example.data.SessionSource
 import com.example.data.StudyRepository
 import com.example.data.StudyRoutine
@@ -250,6 +251,7 @@ private fun ProstutiAuthenticatedShell(
     val monthSessionsState by viewModel.monthSessionsState.collectAsStateWithLifecycle()
     val timerState by viewModel.timerState.collectAsStateWithLifecycle()
     val plan90Summary by viewModel.plan90Summary.collectAsStateWithLifecycle()
+    val needPlanSummary by viewModel.needPlanSummary.collectAsStateWithLifecycle()
 
     // If the app was left open overnight, move on to the new day (and its plan day) when it returns
     LifecycleResumeEffect(viewModel) {
@@ -514,6 +516,7 @@ private fun ProstutiAuthenticatedShell(
                     AppTab.ROUTINE -> RoutineScreen(
                         routinesState = routinesState,
                         plan90Summary = plan90Summary,
+                        needPlanSummary = needPlanSummary,
                         onEditRoutine = { editingRoutine = it },
                         onDeleteRoutine = { viewModel.deleteRoutine(it.id) },
                         onToggleReminder = { routine, enabled -> viewModel.toggleRoutineReminder(routine, enabled) },
@@ -524,6 +527,9 @@ private fun ProstutiAuthenticatedShell(
                         onPushPlanDayToTargets = { viewModel.pushDayPlanToTargets(it) },
                         onSetCurrentPlanDay = { viewModel.setCurrentPlanDay(it) },
                         onSeedNtrcaRoutines = { viewModel.seedNtrcaDailyRoutines() },
+                        onToggleNeedTask = { viewModel.togglePlan90Item(it, NEED_PLAN_ID) },
+                        onCompleteAllNeedDay = { viewModel.completeAllTasksForDay(it, NEED_PLAN_ID) },
+                        onSetCurrentNeedDay = { viewModel.setCurrentPlanDay(it, NEED_PLAN_ID) },
                         modifier = Modifier.weight(1f),
                     )
 
