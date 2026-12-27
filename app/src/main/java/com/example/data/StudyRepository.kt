@@ -1,6 +1,7 @@
 package com.example.data
 
 import com.example.util.DateUtils
+import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -15,12 +16,27 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 
 class StudyRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
 ) {
+    // Ticks and logs read a document, then write it back. Running them one at a time keeps two
+    // quick taps from both starting at the same old value and losing one of the changes.
+    private val progressMutex = Mutex()
+
+    /**
+     * Runs [prepareWrite] alone, then waits for the server outside the lock. The local cache already
+     * holds the write once it is started, so the next caller sees it, and being offline (when the
+     * server never answers) does not block later changes.
+     */
+    private suspend fun writeProgress(prepareWrite: suspend () -> Task<Void>?) {
+        progressMutex.withLock { prepareWrite() }?.await()
+    }
+
     private fun requireUserId(expectedUserId: String): String {
         val uid = auth.currentUser?.uid
             ?: throw IllegalStateException("ব্যবহারকারীকে অবশ্যই Google দিয়ে সাইন ইন করতে হবে।")
@@ -533,68 +549,29 @@ class StudyRepository(
             val safeTarget = dailyTargetMinutes.coerceIn(15, 960)
             val monthKey = DateUtils.monthKeyFromDateKey(dateKey)
             val logRef = logsCol(uid).document(dateKey)
-            val snapshot = logRef.get().await()
-            val batch = db.batch()
-            if (!snapshot.exists()) {
-                val newMinutes = routine.durationMinutes.coerceIn(0, 1440)
-                batch.set(
-                    logRef,
-                    mapOf(
-                        "userId" to uid,
-                        "dateKey" to dateKey,
-                        "monthKey" to monthKey,
-                        "totalMinutes" to newMinutes,
-                        "targetMinutes" to safeTarget,
-                        "completedRoutineIds" to listOf(routine.id),
-                        "completedTargetsCount" to 0,
-                        "totalTargetsCount" to 0,
-                        "goalMet" to (newMinutes >= safeTarget),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-                val sessionRef = sessionsCol(uid).document()
-                batch.set(
-                    sessionRef,
-                    mapOf(
-                        "userId" to uid,
-                        "dateKey" to dateKey,
-                        "monthKey" to monthKey,
-                        "subject" to routine.subject.take(60),
-                        "topic" to routine.topic.take(120),
-                        "durationMinutes" to routine.durationMinutes.coerceIn(1, 600),
-                        "source" to SessionSource.ROUTINE.name,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            } else {
-                val current = snapshot.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
-                val currentIds = current.completedRoutineIds.toMutableList()
-                val isNowCompleted = if (currentIds.contains(routine.id)) {
-                    currentIds.remove(routine.id)
-                    false
-                } else {
-                    if (currentIds.size < 50) currentIds.add(routine.id)
-                    true
-                }
-                val updatedMinutes = if (isNowCompleted) {
-                    (current.totalMinutes + routine.durationMinutes).coerceIn(0, 1440)
-                } else {
-                    (current.totalMinutes - routine.durationMinutes).coerceIn(0, 1440)
-                }
-                batch.update(
-                    logRef,
-                    mapOf(
-                        "totalMinutes" to updatedMinutes,
-                        "targetMinutes" to safeTarget,
-                        "completedRoutineIds" to currentIds,
-                        "goalMet" to (updatedMinutes >= safeTarget),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-                if (isNowCompleted) {
-                    val sessionRef = sessionsCol(uid).document()
+            writeProgress {
+                val snapshot = logRef.get().await()
+                val batch = db.batch()
+                // One fixed session per routine and day, so un-ticking can find exactly what was logged.
+                val sessionRef = sessionsCol(uid).document("routine_${dateKey}_${routine.id}")
+                if (!snapshot.exists()) {
+                    val newMinutes = routine.durationMinutes.coerceIn(0, 1440)
+                    batch.set(
+                        logRef,
+                        mapOf(
+                            "userId" to uid,
+                            "dateKey" to dateKey,
+                            "monthKey" to monthKey,
+                            "totalMinutes" to newMinutes,
+                            "targetMinutes" to safeTarget,
+                            "completedRoutineIds" to listOf(routine.id),
+                            "completedTargetsCount" to 0,
+                            "totalTargetsCount" to 0,
+                            "goalMet" to (newMinutes >= safeTarget),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
                     batch.set(
                         sessionRef,
                         mapOf(
@@ -609,9 +586,53 @@ class StudyRepository(
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
                     )
+                } else {
+                    val current = snapshot.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
+                    val currentIds = current.completedRoutineIds.toMutableList()
+                    val isNowCompleted = if (currentIds.contains(routine.id)) {
+                        currentIds.remove(routine.id)
+                        false
+                    } else {
+                        if (currentIds.size < 50) currentIds.add(routine.id)
+                        true
+                    }
+                    val updatedMinutes = if (isNowCompleted) {
+                        (current.totalMinutes + routine.durationMinutes).coerceIn(0, 1440)
+                    } else {
+                        // The session may already be deleted from the stats screen, minutes included.
+                        val logged = findRoutineSession(uid, dateKey, routine, sessionRef.id)
+                        if (logged != null) batch.delete(sessionsCol(uid).document(logged.id))
+                        (current.totalMinutes - (logged?.durationMinutes ?: 0)).coerceIn(0, 1440)
+                    }
+                    batch.update(
+                        logRef,
+                        mapOf(
+                            "totalMinutes" to updatedMinutes,
+                            "targetMinutes" to safeTarget,
+                            "completedRoutineIds" to currentIds,
+                            "goalMet" to (updatedMinutes >= safeTarget),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                    if (isNowCompleted) {
+                        batch.set(
+                            sessionRef,
+                            mapOf(
+                                "userId" to uid,
+                                "dateKey" to dateKey,
+                                "monthKey" to monthKey,
+                                "subject" to routine.subject.take(60),
+                                "topic" to routine.topic.take(120),
+                                "durationMinutes" to routine.durationMinutes.coerceIn(1, 600),
+                                "source" to SessionSource.ROUTINE.name,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    }
                 }
+                batch.commit()
             }
-            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -619,6 +640,23 @@ class StudyRepository(
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
+    }
+
+    private suspend fun findRoutineSession(
+        userId: String,
+        dateKey: String,
+        routine: StudyRoutine,
+        sessionId: String,
+    ): StudySession? {
+        val sessions = sessionsCol(userId).whereEqualTo("dateKey", dateKey).get().await()
+            .toObjects(StudySession::class.java)
+        // Sessions logged by older app versions have random ids, so match those by content.
+        return sessions.firstOrNull { it.id == sessionId }
+            ?: sessions.firstOrNull {
+                it.source == SessionSource.ROUTINE.name &&
+                    it.subject == routine.subject.take(60) &&
+                    it.topic == routine.topic.take(120)
+            }
     }
 
     suspend fun logStudySession(
@@ -640,57 +678,59 @@ class StudyRepository(
             val monthKey = DateUtils.monthKeyFromDateKey(dateKey)
 
             val logRef = logsCol(uid).document(dateKey)
-            val snapshot = logRef.get().await()
-            val batch = db.batch()
+            writeProgress {
+                val snapshot = logRef.get().await()
+                val batch = db.batch()
 
-            val sessionRef = sessionsCol(uid).document()
-            batch.set(
-                sessionRef,
-                mapOf(
-                    "userId" to uid,
-                    "dateKey" to dateKey,
-                    "monthKey" to monthKey,
-                    "subject" to cleanSubject,
-                    "topic" to cleanTopic,
-                    "durationMinutes" to safeDuration,
-                    "source" to source.name,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ),
-            )
-
-            if (!snapshot.exists()) {
-                val totalMins = safeDuration.coerceIn(0, 1440)
+                val sessionRef = sessionsCol(uid).document()
                 batch.set(
-                    logRef,
+                    sessionRef,
                     mapOf(
                         "userId" to uid,
                         "dateKey" to dateKey,
                         "monthKey" to monthKey,
-                        "totalMinutes" to totalMins,
-                        "targetMinutes" to safeTarget,
-                        "completedRoutineIds" to emptyList<String>(),
-                        "completedTargetsCount" to 0,
-                        "totalTargetsCount" to 0,
-                        "goalMet" to (totalMins >= safeTarget),
+                        "subject" to cleanSubject,
+                        "topic" to cleanTopic,
+                        "durationMinutes" to safeDuration,
+                        "source" to source.name,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 )
-            } else {
-                val current = snapshot.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
-                val updatedTotal = (current.totalMinutes + safeDuration).coerceIn(0, 1440)
-                batch.update(
-                    logRef,
-                    mapOf(
-                        "totalMinutes" to updatedTotal,
-                        "targetMinutes" to safeTarget,
-                        "goalMet" to (updatedTotal >= safeTarget),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
+
+                if (!snapshot.exists()) {
+                    val totalMins = safeDuration.coerceIn(0, 1440)
+                    batch.set(
+                        logRef,
+                        mapOf(
+                            "userId" to uid,
+                            "dateKey" to dateKey,
+                            "monthKey" to monthKey,
+                            "totalMinutes" to totalMins,
+                            "targetMinutes" to safeTarget,
+                            "completedRoutineIds" to emptyList<String>(),
+                            "completedTargetsCount" to 0,
+                            "totalTargetsCount" to 0,
+                            "goalMet" to (totalMins >= safeTarget),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                } else {
+                    val current = snapshot.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
+                    val updatedTotal = (current.totalMinutes + safeDuration).coerceIn(0, 1440)
+                    batch.update(
+                        logRef,
+                        mapOf(
+                            "totalMinutes" to updatedTotal,
+                            "targetMinutes" to safeTarget,
+                            "goalMet" to (updatedTotal >= safeTarget),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+                batch.commit()
             }
-            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -710,23 +750,25 @@ class StudyRepository(
             val uid = requireUserId(userId)
             val safeTarget = dailyTargetMinutes.coerceIn(15, 960)
             val logRef = logsCol(uid).document(session.dateKey)
-            val logSnap = logRef.get().await()
-            val batch = db.batch()
-            batch.delete(sessionsCol(uid).document(session.id))
-            if (logSnap.exists()) {
-                val current = logSnap.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
-                val updatedTotal = (current.totalMinutes - session.durationMinutes).coerceIn(0, 1440)
-                batch.update(
-                    logRef,
-                    mapOf(
-                        "totalMinutes" to updatedTotal,
-                        "targetMinutes" to safeTarget,
-                        "goalMet" to (updatedTotal >= safeTarget),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
+            writeProgress {
+                val logSnap = logRef.get().await()
+                val batch = db.batch()
+                batch.delete(sessionsCol(uid).document(session.id))
+                if (logSnap.exists()) {
+                    val current = logSnap.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
+                    val updatedTotal = (current.totalMinutes - session.durationMinutes).coerceIn(0, 1440)
+                    batch.update(
+                        logRef,
+                        mapOf(
+                            "totalMinutes" to updatedTotal,
+                            "targetMinutes" to safeTarget,
+                            "goalMet" to (updatedTotal >= safeTarget),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+                batch.commit()
             }
-            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -742,39 +784,41 @@ class StudyRepository(
         dailyTargetMinutes: Int,
     ) {
         val safeTarget = dailyTargetMinutes.coerceIn(15, 960)
-        val targetsSnap = targetsCol(userId).whereEqualTo("dateKey", dateKey).get().await()
-        val allTargets = targetsSnap.toObjects(StudyTarget::class.java)
-        val totalCount = allTargets.size.coerceIn(0, 100)
-        val doneCount = allTargets.count { it.completed }.coerceIn(0, 100)
-        val logRef = logsCol(userId).document(dateKey)
-        val logSnap = logRef.get().await()
-        if (!logSnap.exists()) {
-            logRef.set(
-                mapOf(
-                    "userId" to userId,
-                    "dateKey" to dateKey,
-                    "monthKey" to DateUtils.monthKeyFromDateKey(dateKey),
-                    "totalMinutes" to 0,
-                    "targetMinutes" to safeTarget,
-                    "completedRoutineIds" to emptyList<String>(),
-                    "completedTargetsCount" to doneCount,
-                    "totalTargetsCount" to totalCount,
-                    "goalMet" to false,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ),
-            ).await()
-        } else {
-            val current = logSnap.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
-            logRef.update(
-                mapOf(
-                    "completedTargetsCount" to doneCount,
-                    "totalTargetsCount" to totalCount,
-                    "targetMinutes" to safeTarget,
-                    "goalMet" to (current.totalMinutes >= safeTarget),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ),
-            ).await()
+        writeProgress {
+            val targetsSnap = targetsCol(userId).whereEqualTo("dateKey", dateKey).get().await()
+            val allTargets = targetsSnap.toObjects(StudyTarget::class.java)
+            val totalCount = allTargets.size.coerceIn(0, 100)
+            val doneCount = allTargets.count { it.completed }.coerceIn(0, 100)
+            val logRef = logsCol(userId).document(dateKey)
+            val logSnap = logRef.get().await()
+            if (!logSnap.exists()) {
+                logRef.set(
+                    mapOf(
+                        "userId" to userId,
+                        "dateKey" to dateKey,
+                        "monthKey" to DateUtils.monthKeyFromDateKey(dateKey),
+                        "totalMinutes" to 0,
+                        "targetMinutes" to safeTarget,
+                        "completedRoutineIds" to emptyList<String>(),
+                        "completedTargetsCount" to doneCount,
+                        "totalTargetsCount" to totalCount,
+                        "goalMet" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            } else {
+                val current = logSnap.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
+                logRef.update(
+                    mapOf(
+                        "completedTargetsCount" to doneCount,
+                        "totalTargetsCount" to totalCount,
+                        "targetMinutes" to safeTarget,
+                        "goalMet" to (current.totalMinutes >= safeTarget),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            }
         }
     }
 
@@ -863,127 +907,128 @@ class StudyRepository(
             val monthKey = DateUtils.monthKeyFromDateKey(dateKey)
             val planRef = studyPlansCol(uid).document(planId)
             val logRef = logsCol(uid).document(dateKey)
-            val planSnap = planRef.get().await()
-            val logSnap = logRef.get().await()
+            var nowCompleted = true
+            writeProgress {
+                val planSnap = planRef.get().await()
+                val logSnap = logRef.get().await()
 
-            val batch = db.batch()
-            val nowCompleted: Boolean
-            val topicSummary = buildString {
-                append(item.topic)
-                if (item.pages.isNotBlank()) {
-                    append(" (পৃ. ")
-                    append(item.pages)
-                    append(")")
-                }
-            }.take(120)
-            // Minutes recorded today for this topic, removed again if it is un-ticked.
-            // The daily goal may have changed since, so use what was logged, not the current share.
-            var minutesToRemove = 0
-            if (!planSnap.exists()) {
-                nowCompleted = true
-                batch.set(
-                    planRef,
-                    mapOf(
-                        "userId" to uid,
-                        "planId" to planId,
-                        "active" to true,
-                        "startDateKey" to dateKey,
-                        "completedItemKeys" to listOf(item.key),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            } else {
-                val current = planSnap.toObject(StudyPlanProgress::class.java) ?: StudyPlanProgress()
-                val keys = current.completedItemKeys.toMutableList()
-                nowCompleted = if (keys.contains(item.key)) {
-                    keys.remove(item.key)
-                    false
-                } else {
-                    if (keys.size < 500) keys.add(item.key)
-                    true
-                }
-                batch.update(
-                    planRef,
-                    mapOf(
-                        "completedItemKeys" to keys,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            }
-
-            if (!nowCompleted) {
-                val loggedSession = sessionsCol(uid).whereEqualTo("dateKey", dateKey).get().await()
-                    .toObjects(StudySession::class.java)
-                    .filter {
-                        it.source == SessionSource.ROUTINE.name &&
-                            it.topic == topicSummary &&
-                            it.subject == item.subject.trim().take(60)
+                val batch = db.batch()
+                val topicSummary = buildString {
+                    append(item.topic)
+                    if (item.pages.isNotBlank()) {
+                        append(" (পৃ. ")
+                        append(item.pages)
+                        append(")")
                     }
-                    .let { matches ->
-                        matches.firstOrNull { it.durationMinutes == safeMinutes } ?: matches.firstOrNull()
-                    }
-                if (loggedSession != null) {
-                    minutesToRemove = loggedSession.durationMinutes
-                    batch.delete(sessionsCol(uid).document(loggedSession.id))
-                }
-            }
-
-            if (!logSnap.exists()) {
-                val newMinutes = if (nowCompleted) safeMinutes.coerceIn(0, 1440) else 0
-                batch.set(
-                    logRef,
-                    mapOf(
-                        "userId" to uid,
-                        "dateKey" to dateKey,
-                        "monthKey" to monthKey,
-                        "totalMinutes" to newMinutes,
-                        "targetMinutes" to safeTarget,
-                        "completedRoutineIds" to emptyList<String>(),
-                        "completedTargetsCount" to 0,
-                        "totalTargetsCount" to 0,
-                        "goalMet" to (newMinutes >= safeTarget),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            } else {
-                val currentLog = logSnap.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
-                val updatedMinutes = if (nowCompleted) {
-                    (currentLog.totalMinutes + safeMinutes).coerceIn(0, 1440)
+                }.take(120)
+                // Minutes recorded today for this topic, removed again if it is un-ticked.
+                // The daily goal may have changed since, so use what was logged, not the current share.
+                var minutesToRemove = 0
+                if (!planSnap.exists()) {
+                    batch.set(
+                        planRef,
+                        mapOf(
+                            "userId" to uid,
+                            "planId" to planId,
+                            "active" to true,
+                            "startDateKey" to dateKey,
+                            "completedItemKeys" to listOf(item.key),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
                 } else {
-                    (currentLog.totalMinutes - minutesToRemove).coerceIn(0, 1440)
+                    val current = planSnap.toObject(StudyPlanProgress::class.java) ?: StudyPlanProgress()
+                    val keys = current.completedItemKeys.toMutableList()
+                    nowCompleted = if (keys.contains(item.key)) {
+                        keys.remove(item.key)
+                        false
+                    } else {
+                        if (keys.size < 500) keys.add(item.key)
+                        true
+                    }
+                    batch.update(
+                        planRef,
+                        mapOf(
+                            "completedItemKeys" to keys,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
                 }
-                batch.update(
-                    logRef,
-                    mapOf(
-                        "totalMinutes" to updatedMinutes,
-                        "targetMinutes" to safeTarget,
-                        "goalMet" to (updatedMinutes >= safeTarget),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            }
 
-            if (nowCompleted) {
-                val sessionRef = sessionsCol(uid).document()
-                batch.set(
-                    sessionRef,
-                    mapOf(
-                        "userId" to uid,
-                        "dateKey" to dateKey,
-                        "monthKey" to monthKey,
-                        "subject" to item.subject.trim().take(60).ifEmpty { "সাধারণ জ্ঞান" },
-                        "topic" to topicSummary,
-                        "durationMinutes" to safeMinutes,
-                        "source" to SessionSource.ROUTINE.name,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            }
+                if (!nowCompleted) {
+                    val loggedSession = sessionsCol(uid).whereEqualTo("dateKey", dateKey).get().await()
+                        .toObjects(StudySession::class.java)
+                        .filter {
+                            it.source == SessionSource.ROUTINE.name &&
+                                it.topic == topicSummary &&
+                                it.subject == item.subject.trim().take(60)
+                        }
+                        .let { matches ->
+                            matches.firstOrNull { it.durationMinutes == safeMinutes } ?: matches.firstOrNull()
+                        }
+                    if (loggedSession != null) {
+                        minutesToRemove = loggedSession.durationMinutes
+                        batch.delete(sessionsCol(uid).document(loggedSession.id))
+                    }
+                }
 
-            batch.commit().await()
+                if (!logSnap.exists()) {
+                    val newMinutes = if (nowCompleted) safeMinutes.coerceIn(0, 1440) else 0
+                    batch.set(
+                        logRef,
+                        mapOf(
+                            "userId" to uid,
+                            "dateKey" to dateKey,
+                            "monthKey" to monthKey,
+                            "totalMinutes" to newMinutes,
+                            "targetMinutes" to safeTarget,
+                            "completedRoutineIds" to emptyList<String>(),
+                            "completedTargetsCount" to 0,
+                            "totalTargetsCount" to 0,
+                            "goalMet" to (newMinutes >= safeTarget),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                } else {
+                    val currentLog = logSnap.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
+                    val updatedMinutes = if (nowCompleted) {
+                        (currentLog.totalMinutes + safeMinutes).coerceIn(0, 1440)
+                    } else {
+                        (currentLog.totalMinutes - minutesToRemove).coerceIn(0, 1440)
+                    }
+                    batch.update(
+                        logRef,
+                        mapOf(
+                            "totalMinutes" to updatedMinutes,
+                            "targetMinutes" to safeTarget,
+                            "goalMet" to (updatedMinutes >= safeTarget),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+
+                if (nowCompleted) {
+                    val sessionRef = sessionsCol(uid).document()
+                    batch.set(
+                        sessionRef,
+                        mapOf(
+                            "userId" to uid,
+                            "dateKey" to dateKey,
+                            "monthKey" to monthKey,
+                            "subject" to item.subject.trim().take(60).ifEmpty { "সাধারণ জ্ঞান" },
+                            "topic" to topicSummary,
+                            "durationMinutes" to safeMinutes,
+                            "source" to SessionSource.ROUTINE.name,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+
+                batch.commit()
+            }
             Result.success(nowCompleted)
         } catch (e: CancellationException) {
             throw e
@@ -1007,108 +1052,112 @@ class StudyRepository(
             val monthKey = DateUtils.monthKeyFromDateKey(dateKey)
             val planRef = studyPlansCol(uid).document(planId)
             val logRef = logsCol(uid).document(dateKey)
-            val planSnap = planRef.get().await()
-            val logSnap = logRef.get().await()
+            var addedCount = 0
+            writeProgress {
+                val planSnap = planRef.get().await()
+                val logSnap = logRef.get().await()
 
-            val existingKeys = if (planSnap.exists()) {
-                (planSnap.toObject(StudyPlanProgress::class.java) ?: StudyPlanProgress()).completedItemKeys.toMutableList()
-            } else {
-                mutableListOf()
-            }
-            val remainingTasks = day.tasks.filterNot { existingKeys.contains(it.key) }
-            if (remainingTasks.isEmpty()) return Result.success(0)
-
-            val addedMinutes = remainingTasks.sumOf { it.estimatedMinutes.coerceIn(1, 600) }
-            for (t in remainingTasks) {
-                if (existingKeys.size < 500 && !existingKeys.contains(t.key)) {
-                    existingKeys.add(t.key)
+                val existingKeys = if (planSnap.exists()) {
+                    (planSnap.toObject(StudyPlanProgress::class.java) ?: StudyPlanProgress()).completedItemKeys.toMutableList()
+                } else {
+                    mutableListOf()
                 }
-            }
+                val remainingTasks = day.tasks.filterNot { existingKeys.contains(it.key) }
+                if (remainingTasks.isEmpty()) return@writeProgress null
+                addedCount = remainingTasks.size
 
-            val batch = db.batch()
-            if (!planSnap.exists()) {
-                batch.set(
-                    planRef,
-                    mapOf(
-                        "userId" to uid,
-                        "planId" to planId,
-                        "active" to true,
-                        "startDateKey" to dateKey,
-                        "completedItemKeys" to existingKeys,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            } else {
-                batch.update(
-                    planRef,
-                    mapOf(
-                        "completedItemKeys" to existingKeys,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            }
-
-            if (!logSnap.exists()) {
-                val totalMins = addedMinutes.coerceIn(0, 1440)
-                batch.set(
-                    logRef,
-                    mapOf(
-                        "userId" to uid,
-                        "dateKey" to dateKey,
-                        "monthKey" to monthKey,
-                        "totalMinutes" to totalMins,
-                        "targetMinutes" to safeTarget,
-                        "completedRoutineIds" to emptyList<String>(),
-                        "completedTargetsCount" to 0,
-                        "totalTargetsCount" to 0,
-                        "goalMet" to (totalMins >= safeTarget),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            } else {
-                val currentLog = logSnap.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
-                val updatedTotal = (currentLog.totalMinutes + addedMinutes).coerceIn(0, 1440)
-                batch.update(
-                    logRef,
-                    mapOf(
-                        "totalMinutes" to updatedTotal,
-                        "targetMinutes" to safeTarget,
-                        "goalMet" to (updatedTotal >= safeTarget),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            }
-
-            remainingTasks.forEach { item ->
-                val sessionRef = sessionsCol(uid).document()
-                val topicSummary = buildString {
-                    append(item.topic)
-                    if (item.pages.isNotBlank()) {
-                        append(" (পৃ. ")
-                        append(item.pages)
-                        append(")")
+                val addedMinutes = remainingTasks.sumOf { it.estimatedMinutes.coerceIn(1, 600) }
+                for (t in remainingTasks) {
+                    if (existingKeys.size < 500 && !existingKeys.contains(t.key)) {
+                        existingKeys.add(t.key)
                     }
-                }.take(120)
-                batch.set(
-                    sessionRef,
-                    mapOf(
-                        "userId" to uid,
-                        "dateKey" to dateKey,
-                        "monthKey" to monthKey,
-                        "subject" to item.subject.trim().take(60).ifEmpty { "সাধারণ জ্ঞান" },
-                        "topic" to topicSummary,
-                        "durationMinutes" to item.estimatedMinutes.coerceIn(1, 600),
-                        "source" to SessionSource.ROUTINE.name,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            }
+                }
 
-            batch.commit().await()
-            Result.success(remainingTasks.size)
+                val batch = db.batch()
+                if (!planSnap.exists()) {
+                    batch.set(
+                        planRef,
+                        mapOf(
+                            "userId" to uid,
+                            "planId" to planId,
+                            "active" to true,
+                            "startDateKey" to dateKey,
+                            "completedItemKeys" to existingKeys,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                } else {
+                    batch.update(
+                        planRef,
+                        mapOf(
+                            "completedItemKeys" to existingKeys,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+
+                if (!logSnap.exists()) {
+                    val totalMins = addedMinutes.coerceIn(0, 1440)
+                    batch.set(
+                        logRef,
+                        mapOf(
+                            "userId" to uid,
+                            "dateKey" to dateKey,
+                            "monthKey" to monthKey,
+                            "totalMinutes" to totalMins,
+                            "targetMinutes" to safeTarget,
+                            "completedRoutineIds" to emptyList<String>(),
+                            "completedTargetsCount" to 0,
+                            "totalTargetsCount" to 0,
+                            "goalMet" to (totalMins >= safeTarget),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                } else {
+                    val currentLog = logSnap.toObject(DailyStudyLog::class.java) ?: DailyStudyLog()
+                    val updatedTotal = (currentLog.totalMinutes + addedMinutes).coerceIn(0, 1440)
+                    batch.update(
+                        logRef,
+                        mapOf(
+                            "totalMinutes" to updatedTotal,
+                            "targetMinutes" to safeTarget,
+                            "goalMet" to (updatedTotal >= safeTarget),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+
+                remainingTasks.forEach { item ->
+                    val sessionRef = sessionsCol(uid).document()
+                    val topicSummary = buildString {
+                        append(item.topic)
+                        if (item.pages.isNotBlank()) {
+                            append(" (পৃ. ")
+                            append(item.pages)
+                            append(")")
+                        }
+                    }.take(120)
+                    batch.set(
+                        sessionRef,
+                        mapOf(
+                            "userId" to uid,
+                            "dateKey" to dateKey,
+                            "monthKey" to monthKey,
+                            "subject" to item.subject.trim().take(60).ifEmpty { "সাধারণ জ্ঞান" },
+                            "topic" to topicSummary,
+                            "durationMinutes" to item.estimatedMinutes.coerceIn(1, 600),
+                            "source" to SessionSource.ROUTINE.name,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+
+                batch.commit()
+            }
+            Result.success(addedCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

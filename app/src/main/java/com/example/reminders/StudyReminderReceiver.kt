@@ -29,7 +29,7 @@ class StudyReminderReceiver : BroadcastReceiver() {
             body = body,
         )
 
-        // Reschedule for the next day so daily habit reminders continue seamlessly
+        // Reschedule for the next chosen day so daily habit reminders continue seamlessly
         val hour = intent.getIntExtra(StudyReminderScheduler.EXTRA_HOUR, -1)
         val minute = intent.getIntExtra(StudyReminderScheduler.EXTRA_MINUTE, -1)
         if (hour in 0..23 && minute in 0..59) {
@@ -42,6 +42,7 @@ class StudyReminderReceiver : BroadcastReceiver() {
                 title = title,
                 body = body,
                 forceNextDay = true,
+                daysOfWeek = intent.getIntArrayExtra(StudyReminderScheduler.EXTRA_DAYS)?.toList().orEmpty(),
             )
         }
     }
