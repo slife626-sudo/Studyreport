@@ -76,7 +76,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.NtrcaStudyPlan90
 import com.example.data.PlanDay
 import com.example.data.PlanTaskItem
 import com.example.ui.theme.subjectAccentColor
@@ -95,11 +94,15 @@ private enum class PlanFilter(val labelBn: String, val testTag: String) {
 @Composable
 fun Plan90BrowserContent(
     summary: Plan90Summary,
+    allDays: List<PlanDay>,
+    badge: String,
+    title: String,
+    source: String,
     onToggleTask: (PlanTaskItem) -> Unit,
     onCompleteAllDay: (PlanDay) -> Unit,
     onPushDayToTargets: (PlanDay) -> Unit,
     onSetCurrentDay: (Int) -> Unit,
-    onSeedNtrcaRoutines: () -> Unit,
+    onSeedNtrcaRoutines: (() -> Unit)?,
     headerContent: LazyListScope.() -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -114,7 +117,7 @@ fun Plan90BrowserContent(
     val filteredDays = remember(selectedFilter, summary.completedKeys, summary.currentDayNumber) {
         val weekStart = (((summary.currentDayNumber - 1) / 7) * 7) + 1
         val weekEnd = (weekStart + 6).coerceAtMost(90)
-        NtrcaStudyPlan90.allDays.filter { day ->
+        allDays.filter { day ->
             val allDone = day.tasks.isNotEmpty() && day.tasks.all { summary.completedKeys.contains(it.key) }
             when (selectedFilter) {
                 PlanFilter.ALL -> true
@@ -153,6 +156,9 @@ fun Plan90BrowserContent(
             item(key = "plan90_hero") {
                 Plan90HeroCard(
                     summary = summary,
+                    badge = badge,
+                    title = title,
+                    source = source,
                     onJumpToToday = {
                         selectedFilter = PlanFilter.ALL
                         expandedDays[summary.currentDayNumber] = true
@@ -221,9 +227,12 @@ fun Plan90BrowserContent(
 @Composable
 private fun Plan90HeroCard(
     summary: Plan90Summary,
+    badge: String,
+    title: String,
+    source: String,
     onJumpToToday: () -> Unit,
     onOpenDaySetter: () -> Unit,
-    onSeedRoutines: () -> Unit,
+    onSeedRoutines: (() -> Unit)?,
 ) {
     val progressFraction = if (summary.totalTasksCount > 0) {
         (summary.completedTasksCount.toFloat() / summary.totalTasksCount.toFloat()).coerceIn(0f, 1f)
@@ -260,7 +269,7 @@ private fun Plan90HeroCard(
                             color = Color.White.copy(alpha = 0.16f),
                         ) {
                             Text(
-                                text = "১৯তম শিক্ষক নিবন্ধন Analysis",
+                                text = badge,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFFFE5B4),
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -268,13 +277,13 @@ private fun Plan90HeroCard(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "৯০ দিনের পূর্ণাঙ্গ স্টাডি প্ল্যান",
+                            text = title,
                             style = MaterialTheme.typography.titleLarge,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "গাজী মিজানুর রহমান • শুরু: ${DateUtils.formatDateKeyShortBn(summary.startDateKey)}",
+                            text = "$source • শুরু: ${DateUtils.formatDateKeyShortBn(summary.startDateKey)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.85f),
                         )
@@ -376,26 +385,28 @@ private fun Plan90HeroCard(
                     }
                 }
 
-                FilledTonalButton(
-                    onClick = onSeedRoutines,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = Color.White.copy(alpha = 0.14f),
-                        contentColor = Color.White,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("plan90_seed_routines_button"),
-                ) {
-                    Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        "প্ল্যান অনুযায়ী ৬টি দৈনিক রিমাইন্ডার স্লট সেট করুন",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                if (onSeedRoutines != null) {
+                    FilledTonalButton(
+                        onClick = onSeedRoutines,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = Color.White.copy(alpha = 0.14f),
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("plan90_seed_routines_button"),
+                    ) {
+                        Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            "প্ল্যান অনুযায়ী ৬টি দৈনিক রিমাইন্ডার স্লট সেট করুন",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }

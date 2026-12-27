@@ -7,6 +7,7 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
 const val NTRCA_PLAN_ID = "ntrca_90_days"
+const val NEED_PLAN_ID = "need_english_90_days"
 
 data class PlanTaskItem(
     val key: String,

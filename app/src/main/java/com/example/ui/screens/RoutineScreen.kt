@@ -50,6 +50,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.NeedEnglishPlan90
+import com.example.data.NtrcaStudyPlan90
 import com.example.data.PlanDay
 import com.example.data.PlanTaskItem
 import com.example.data.StudyRoutine
@@ -62,6 +64,7 @@ import com.example.viewmodel.Plan90Summary
 fun RoutineScreen(
     routinesState: UiState<List<StudyRoutine>>,
     plan90Summary: Plan90Summary,
+    needPlanSummary: Plan90Summary,
     onEditRoutine: (StudyRoutine) -> Unit,
     onDeleteRoutine: (StudyRoutine) -> Unit,
     onToggleReminder: (StudyRoutine, Boolean) -> Unit,
@@ -72,9 +75,12 @@ fun RoutineScreen(
     onPushPlanDayToTargets: (PlanDay) -> Unit,
     onSetCurrentPlanDay: (Int) -> Unit,
     onSeedNtrcaRoutines: () -> Unit,
+    onToggleNeedTask: (PlanTaskItem) -> Unit,
+    onCompleteAllNeedDay: (PlanDay) -> Unit,
+    onSetCurrentNeedDay: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // 0 = 90-Day Plan (default), 1 = Daily Time Slots
+    // 0 = 90-Day Plan (default), 1 = Daily Time Slots, 2 = NEED English plan
     var selectedMode by remember { mutableIntStateOf(0) }
     // 0 = All days, 1..7 = Mon..Sun
     var selectedDayFilter by remember { mutableIntStateOf(0) }
@@ -82,6 +88,10 @@ fun RoutineScreen(
     if (selectedMode == 0) {
         Plan90BrowserContent(
             summary = plan90Summary,
+            allDays = NtrcaStudyPlan90.allDays,
+            badge = "১৯তম শিক্ষক নিবন্ধন Analysis",
+            title = "৯০ দিনের পূর্ণাঙ্গ স্টাডি প্ল্যান",
+            source = "গাজী মিজানুর রহমান",
             onToggleTask = onTogglePlanTask,
             onCompleteAllDay = onCompleteAllPlanDay,
             onPushDayToTargets = onPushPlanDayToTargets,
@@ -89,6 +99,28 @@ fun RoutineScreen(
             onSeedNtrcaRoutines = onSeedNtrcaRoutines,
             headerContent = {
                 item(key = "routine_header_plan") {
+                    RoutineModeHeader(
+                        selectedMode = selectedMode,
+                        onSelectMode = { selectedMode = it },
+                    )
+                }
+            },
+            modifier = modifier,
+        )
+    } else if (selectedMode == 2) {
+        Plan90BrowserContent(
+            summary = needPlanSummary,
+            allDays = NeedEnglishPlan90.allDays,
+            badge = "ইংরেজি বেসিক টু অ্যাডভান্সড",
+            title = "NEED বই দিয়ে ৯০ দিনের ইংরেজি",
+            source = "NEED, এম. রফিক",
+            onToggleTask = onToggleNeedTask,
+            onCompleteAllDay = onCompleteAllNeedDay,
+            onPushDayToTargets = onPushPlanDayToTargets,
+            onSetCurrentDay = onSetCurrentNeedDay,
+            onSeedNtrcaRoutines = null,
+            headerContent = {
+                item(key = "routine_header_need") {
                     RoutineModeHeader(
                         selectedMode = selectedMode,
                         onSelectMode = { selectedMode = it },
@@ -308,10 +340,10 @@ private fun RoutineModeHeader(
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = if (selectedMode == 0) {
-                    "১৯তম শিক্ষক নিবন্ধন ৯০ দিনের সম্পূর্ণ সিলেবাস ও পৃষ্ঠা নম্বর"
-                } else {
-                    "প্রতিদিনের বিষয়ভিত্তিক সময়সূচি ও রিমাইন্ডার স্লট"
+                text = when (selectedMode) {
+                    0 -> "১৯তম শিক্ষক নিবন্ধন ৯০ দিনের সম্পূর্ণ সিলেবাস ও পৃষ্ঠা নম্বর"
+                    2 -> "প্রতিদিন ১ ঘণ্টা ইংরেজি, NEED বইয়ের পৃষ্ঠা নম্বরসহ"
+                    else -> "প্রতিদিনের বিষয়ভিত্তিক সময়সূচি ও রিমাইন্ডার স্লট"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -321,22 +353,32 @@ private fun RoutineModeHeader(
             SegmentedButton(
                 selected = selectedMode == 0,
                 onClick = { onSelectMode(0) },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("routine_mode_plan90"),
             ) {
-                Text("৯০ দিনের প্ল্যান", maxLines = 1)
+                Text("৯০ দিন", maxLines = 1)
+            }
+            SegmentedButton(
+                selected = selectedMode == 2,
+                onClick = { onSelectMode(2) },
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("routine_mode_need"),
+            ) {
+                Text("ইংরেজি", maxLines = 1)
             }
             SegmentedButton(
                 selected = selectedMode == 1,
                 onClick = { onSelectMode(1) },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("routine_mode_slots"),
             ) {
-                Text("দৈনিক সময়সূচি", maxLines = 1)
+                Text("সময়সূচি", maxLines = 1)
             }
         }
     }

@@ -123,10 +123,10 @@ class StudyRepository(
         )
     }
 
-    fun observePlan90(userId: String): Flow<StudyPlanProgress?> = flow {
-        val path = "users/$userId/study_plans/$NTRCA_PLAN_ID"
+    fun observePlan90(userId: String, planId: String = NTRCA_PLAN_ID): Flow<StudyPlanProgress?> = flow {
+        val path = "users/$userId/study_plans/$planId"
         emitAll(
-            studyPlansCol(userId).document(NTRCA_PLAN_ID).snapshots()
+            studyPlansCol(userId).document(planId).snapshots()
                 .map { snapshot ->
                     if (snapshot.exists()) {
                         snapshot.toObject(
@@ -780,17 +780,17 @@ class StudyRepository(
 
     // --- 90-Day Structured Study Plan Mutations ---
 
-    suspend fun ensurePlan90(userId: String, startDateKey: String): Result<Unit> {
-        val path = "users/$userId/study_plans/$NTRCA_PLAN_ID"
+    suspend fun ensurePlan90(userId: String, startDateKey: String, planId: String = NTRCA_PLAN_ID): Result<Unit> {
+        val path = "users/$userId/study_plans/$planId"
         return try {
             val uid = requireUserId(userId)
-            val docRef = studyPlansCol(uid).document(NTRCA_PLAN_ID)
+            val docRef = studyPlansCol(uid).document(planId)
             val snap = docRef.get().await()
             if (!snap.exists()) {
                 docRef.set(
                     mapOf(
                         "userId" to uid,
-                        "planId" to NTRCA_PLAN_ID,
+                        "planId" to planId,
                         "active" to true,
                         "startDateKey" to startDateKey,
                         "completedItemKeys" to emptyList<String>(),
@@ -808,17 +808,21 @@ class StudyRepository(
         }
     }
 
-    suspend fun updatePlan90StartDate(userId: String, startDateKey: String): Result<Unit> {
-        val path = "users/$userId/study_plans/$NTRCA_PLAN_ID"
+    suspend fun updatePlan90StartDate(
+        userId: String,
+        startDateKey: String,
+        planId: String = NTRCA_PLAN_ID,
+    ): Result<Unit> {
+        val path = "users/$userId/study_plans/$planId"
         return try {
             val uid = requireUserId(userId)
-            val docRef = studyPlansCol(uid).document(NTRCA_PLAN_ID)
+            val docRef = studyPlansCol(uid).document(planId)
             val snap = docRef.get().await()
             if (!snap.exists()) {
                 docRef.set(
                     mapOf(
                         "userId" to uid,
-                        "planId" to NTRCA_PLAN_ID,
+                        "planId" to planId,
                         "active" to true,
                         "startDateKey" to startDateKey,
                         "completedItemKeys" to emptyList<String>(),
@@ -849,14 +853,15 @@ class StudyRepository(
         item: PlanTaskItem,
         dateKey: String,
         dailyTargetMinutes: Int,
+        planId: String = NTRCA_PLAN_ID,
     ): Result<Boolean> {
-        val path = "users/$userId/study_plans/$NTRCA_PLAN_ID"
+        val path = "users/$userId/study_plans/$planId"
         return try {
             val uid = requireUserId(userId)
             val safeTarget = dailyTargetMinutes.coerceIn(15, 960)
             val safeMinutes = item.estimatedMinutes.coerceIn(1, 600)
             val monthKey = DateUtils.monthKeyFromDateKey(dateKey)
-            val planRef = studyPlansCol(uid).document(NTRCA_PLAN_ID)
+            val planRef = studyPlansCol(uid).document(planId)
             val logRef = logsCol(uid).document(dateKey)
             val planSnap = planRef.get().await()
             val logSnap = logRef.get().await()
@@ -880,7 +885,7 @@ class StudyRepository(
                     planRef,
                     mapOf(
                         "userId" to uid,
-                        "planId" to NTRCA_PLAN_ID,
+                        "planId" to planId,
                         "active" to true,
                         "startDateKey" to dateKey,
                         "completedItemKeys" to listOf(item.key),
@@ -993,13 +998,14 @@ class StudyRepository(
         day: PlanDay,
         dateKey: String,
         dailyTargetMinutes: Int,
+        planId: String = NTRCA_PLAN_ID,
     ): Result<Int> {
-        val path = "users/$userId/study_plans/$NTRCA_PLAN_ID"
+        val path = "users/$userId/study_plans/$planId"
         return try {
             val uid = requireUserId(userId)
             val safeTarget = dailyTargetMinutes.coerceIn(15, 960)
             val monthKey = DateUtils.monthKeyFromDateKey(dateKey)
-            val planRef = studyPlansCol(uid).document(NTRCA_PLAN_ID)
+            val planRef = studyPlansCol(uid).document(planId)
             val logRef = logsCol(uid).document(dateKey)
             val planSnap = planRef.get().await()
             val logSnap = logRef.get().await()
@@ -1025,7 +1031,7 @@ class StudyRepository(
                     planRef,
                     mapOf(
                         "userId" to uid,
-                        "planId" to NTRCA_PLAN_ID,
+                        "planId" to planId,
                         "active" to true,
                         "startDateKey" to dateKey,
                         "completedItemKeys" to existingKeys,
