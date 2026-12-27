@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -128,6 +129,9 @@ class StudyViewModel(
     private val _timerState = MutableStateFlow(FocusTimerState())
     val timerState: StateFlow<FocusTimerState> = _timerState.asStateFlow()
     private var timerJob: Job? = null
+
+    // The clock time (including device sleep) at which the running timer ends.
+    private var timerEndsAt = 0L
 
     init {
         viewModelScope.launch {
@@ -795,38 +799,52 @@ class StudyViewModel(
 
     fun toggleTimerRunning() {
         val current = _timerState.value
+        timerJob?.cancel()
         if (current.isRunning) {
-            timerJob?.cancel()
-            _timerState.value = current.copy(isRunning = false)
-        } else {
-            if (current.remainingSeconds <= 0) {
-                _timerState.value = current.copy(remainingSeconds = current.totalSeconds, completedPromptMinutes = null)
+            val left = timerSecondsLeft()
+            if (left <= 0) {
+                completeTimer()
+            } else {
+                _timerState.value = current.copy(isRunning = false, remainingSeconds = left)
             }
-            _timerState.value = _timerState.value.copy(isRunning = true, completedPromptMinutes = null)
-            timerJob?.cancel()
-            timerJob = viewModelScope.launch {
-                while (_timerState.value.isRunning && _timerState.value.remainingSeconds > 0) {
-                    delay(1000L)
-                    val next = _timerState.value.remainingSeconds - 1
-                    if (next <= 0) {
-                        val doneMinutes = (_timerState.value.totalSeconds / 60).coerceAtLeast(1)
-                        _timerState.value = _timerState.value.copy(
-                            isRunning = false,
-                            remainingSeconds = 0,
-                            completedPromptMinutes = doneMinutes,
-                        )
-                        logManualStudy(
-                            subject = _timerState.value.subject,
-                            topic = _timerState.value.topic.ifBlank { "ফোকাস স্টাডি সেশন" },
-                            durationMinutes = doneMinutes,
-                            source = SessionSource.TIMER,
-                        )
-                    } else {
-                        _timerState.value = _timerState.value.copy(remainingSeconds = next)
-                    }
-                }
-            }
+            return
         }
+        val startFrom = if (current.remainingSeconds <= 0) current.totalSeconds else current.remainingSeconds
+        timerEndsAt = SystemClock.elapsedRealtime() + startFrom * 1000L
+        _timerState.value = current.copy(
+            isRunning = true,
+            remainingSeconds = startFrom,
+            completedPromptMinutes = null,
+        )
+        timerJob = viewModelScope.launch {
+            // Re-read the clock on every tick: delay() stands still while the device sleeps.
+            while (true) {
+                delay(1000L)
+                val left = timerSecondsLeft()
+                if (left <= 0) break
+                _timerState.value = _timerState.value.copy(remainingSeconds = left)
+            }
+            completeTimer()
+        }
+    }
+
+    private fun timerSecondsLeft(): Int =
+        ((timerEndsAt - SystemClock.elapsedRealtime() + 999L) / 1000L).toInt().coerceAtLeast(0)
+
+    private fun completeTimer() {
+        val cur = _timerState.value
+        val doneMinutes = (cur.totalSeconds / 60).coerceAtLeast(1)
+        _timerState.value = cur.copy(
+            isRunning = false,
+            remainingSeconds = 0,
+            completedPromptMinutes = doneMinutes,
+        )
+        logManualStudy(
+            subject = cur.subject,
+            topic = cur.topic.ifBlank { "ফোকাস স্টাডি সেশন" },
+            durationMinutes = doneMinutes,
+            source = SessionSource.TIMER,
+        )
     }
 
     fun resetTimer() {
@@ -842,7 +860,8 @@ class StudyViewModel(
     fun finishAndLogTimerEarly() {
         timerJob?.cancel()
         val cur = _timerState.value
-        val elapsedMinutes = ((cur.totalSeconds - cur.remainingSeconds) / 60).coerceAtLeast(1)
+        val secondsLeft = if (cur.isRunning) timerSecondsLeft() else cur.remainingSeconds
+        val elapsedMinutes = ((cur.totalSeconds - secondsLeft) / 60).coerceAtLeast(1)
         _timerState.value = cur.copy(
             isRunning = false,
             remainingSeconds = cur.totalSeconds,

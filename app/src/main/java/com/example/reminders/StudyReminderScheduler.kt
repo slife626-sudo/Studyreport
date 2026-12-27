@@ -7,13 +7,20 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.StudyRoutine
+import com.example.util.DateUtils
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
 import java.util.Calendar
 
 object StudyReminderScheduler {
+    private const val TAG = "StudyReminders"
     const val CHANNEL_ID = "prostuti_study_reminders"
     const val ACTION_MORNING = "com.example.reminders.ACTION_MORNING"
     const val ACTION_EVENING = "com.example.reminders.ACTION_EVENING"
@@ -24,6 +31,7 @@ object StudyReminderScheduler {
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     const val EXTRA_HOUR = "extra_hour"
     const val EXTRA_MINUTE = "extra_minute"
+    const val EXTRA_DAYS = "extra_days"
 
     private const val PREFS_NAME = "prostuti_reminder_prefs"
     private const val KEY_MORNING_ENABLED = "morning_enabled"
@@ -32,6 +40,9 @@ object StudyReminderScheduler {
     private const val KEY_EVENING_ENABLED = "evening_enabled"
     private const val KEY_EVENING_HOUR = "evening_hour"
     private const val KEY_EVENING_MINUTE = "evening_minute"
+
+    private const val KEY_ROUTINE_CODES = "routine_req_codes"
+    private const val KEY_ROUTINE_ALARMS = "routine_alarms"
 
     private const val REQ_MORNING = 1001
     private const val REQ_EVENING = 1002
@@ -119,8 +130,34 @@ object StudyReminderScheduler {
             eveningHour = eveningHour,
             eveningMinute = eveningMinute,
         )
+        rescheduleRoutinesFromPrefs(context)
     }
 
+    private fun rescheduleRoutinesFromPrefs(context: Context) {
+        val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ROUTINE_ALARMS, null) ?: return
+        try {
+            val alarms = JSONArray(saved)
+            for (i in 0 until alarms.length()) {
+                val alarm = alarms.getJSONObject(i)
+                val days = alarm.getJSONArray("days")
+                scheduleDailyAlarm(
+                    context = context,
+                    requestCode = alarm.getInt("code"),
+                    action = ACTION_ROUTINE,
+                    hour = alarm.getInt("hour"),
+                    minute = alarm.getInt("minute"),
+                    title = alarm.getString("title"),
+                    body = alarm.getString("body"),
+                    daysOfWeek = List(days.length()) { days.getInt(it) },
+                )
+            }
+        } catch (e: JSONException) {
+            Log.w(TAG, "Could not restore routine reminders", e)
+        }
+    }
+
+    /** Schedules the next alarm. [daysOfWeek] uses 1 for Monday to 7 for Sunday; empty means every day. */
     fun scheduleDailyAlarm(
         context: Context,
         requestCode: Int,
@@ -130,6 +167,7 @@ object StudyReminderScheduler {
         title: String,
         body: String,
         forceNextDay: Boolean = false,
+        daysOfWeek: List<Int> = emptyList(),
     ) {
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
         val intent = Intent(context, StudyReminderReceiver::class.java).apply {
@@ -139,6 +177,7 @@ object StudyReminderScheduler {
             putExtra(EXTRA_NOTIFICATION_ID, requestCode)
             putExtra(EXTRA_HOUR, hour)
             putExtra(EXTRA_MINUTE, minute)
+            putExtra(EXTRA_DAYS, daysOfWeek.toIntArray())
         }
         val pendingIntent = PendingIntent.getBroadcast(
             context,
@@ -154,6 +193,9 @@ object StudyReminderScheduler {
             if (forceNextDay || timeInMillis <= System.currentTimeMillis()) {
                 add(Calendar.DAY_OF_YEAR, 1)
             }
+            if (daysOfWeek.any { it in 1..7 }) {
+                while (DateUtils.dayOfWeekMonToSun(this) !in daysOfWeek) add(Calendar.DAY_OF_YEAR, 1)
+            }
         }
         try {
             alarmManager.setAndAllowWhileIdle(
@@ -168,36 +210,54 @@ object StudyReminderScheduler {
 
     fun syncRoutineReminders(
         context: Context,
-        routines: List<com.example.data.StudyRoutine>,
+        routines: List<StudyRoutine>,
     ) {
         ensureNotificationChannel(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val previousCodes = prefs.getStringSet("routine_req_codes", emptySet())
+        val previousCodes = prefs.getStringSet(KEY_ROUTINE_CODES, emptySet())
             ?.mapNotNull { it.toIntOrNull() } ?: emptyList()
         previousCodes.forEach { code -> cancelAlarm(context, code, ACTION_ROUTINE) }
 
-        val activeCodes = mutableSetOf<String>()
-        routines.filter { it.active && it.reminderEnabled }.take(12).forEach { routine ->
-            val reqCode = 2000 + (routine.id.hashCode() and 0x0FFF)
-            activeCodes.add(reqCode.toString())
+        val activeCodes = mutableSetOf<Int>()
+        val savedAlarms = JSONArray()
+        routines.filter { it.active && it.reminderEnabled }.forEach { routine ->
+            var reqCode = 2000 + (routine.id.hashCode() and 0x0FFF)
+            // Two routines sharing a code would replace each other's alarm
+            while (!activeCodes.add(reqCode)) reqCode++
+            val title = "পড়ার রুটিন: ${routine.subject}"
+            val body = "${routine.topic} — সময় ${DateUtils.formatDurationBn(routine.durationMinutes)}। শুরু করা যাক!"
             scheduleDailyAlarm(
                 context = context,
                 requestCode = reqCode,
                 action = ACTION_ROUTINE,
                 hour = routine.startHour,
                 minute = routine.startMinute,
-                title = "পড়ার রুটিন: ${routine.subject}",
-                body = "${routine.topic} — সময় ${com.example.util.DateUtils.formatDurationBn(routine.durationMinutes)}। শুরু করা যাক!",
+                title = title,
+                body = body,
+                daysOfWeek = routine.daysOfWeek,
+            )
+            savedAlarms.put(
+                JSONObject()
+                    .put("code", reqCode)
+                    .put("hour", routine.startHour)
+                    .put("minute", routine.startMinute)
+                    .put("days", JSONArray(routine.daysOfWeek))
+                    .put("title", title)
+                    .put("body", body),
             )
         }
-        prefs.edit().putStringSet("routine_req_codes", activeCodes).apply()
+        // Alarms are lost on reboot; BootReceiver restores them from this copy
+        prefs.edit()
+            .putStringSet(KEY_ROUTINE_CODES, activeCodes.map { it.toString() }.toSet())
+            .putString(KEY_ROUTINE_ALARMS, savedAlarms.toString())
+            .apply()
     }
 
     fun cancelAllReminders(context: Context) {
         cancelAlarm(context, REQ_MORNING, ACTION_MORNING)
         cancelAlarm(context, REQ_EVENING, ACTION_EVENING)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.getStringSet("routine_req_codes", emptySet())
+        prefs.getStringSet(KEY_ROUTINE_CODES, emptySet())
             ?.mapNotNull { it.toIntOrNull() }
             ?.forEach { code -> cancelAlarm(context, code, ACTION_ROUTINE) }
         prefs.edit().clear().apply()
