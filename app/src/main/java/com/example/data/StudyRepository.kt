@@ -54,6 +54,8 @@ class StudyRepository(
 
     private fun sessionsCol(userId: String) = userDoc(userId).collection("sessions")
 
+    private fun timersCol(userId: String) = userDoc(userId).collection("timers")
+
     private fun studyPlansCol(userId: String) = userDoc(userId).collection("study_plans")
 
     // --- Real-time Streams ---
@@ -134,6 +136,36 @@ class StudyRepository(
                         StudySession::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
                     ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+                .catch { error -> logFlowErrorAndRethrow(error, OperationType.LIST, path, userId) },
+        )
+    }
+
+    fun observeSessionsForDate(userId: String, dateKey: String): Flow<List<StudySession>> = flow {
+        val path = "users/$userId/sessions"
+        emitAll(
+            sessionsCol(userId)
+                .whereEqualTo("dateKey", dateKey)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        StudySession::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    )
+                }
+                .catch { error -> logFlowErrorAndRethrow(error, OperationType.LIST, path, userId) },
+        )
+    }
+
+    fun observeTimers(userId: String): Flow<List<SubjectTimer>> = flow {
+        val path = "users/$userId/timers"
+        emitAll(
+            timersCol(userId).snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SubjectTimer::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    )
                 }
                 .catch { error -> logFlowErrorAndRethrow(error, OperationType.LIST, path, userId) },
         )
@@ -434,6 +466,41 @@ class StudyRepository(
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Timer Mutations ---
+
+    /** Creates or updates timers together. A blank id is a new timer; no createdAt means not stored yet. */
+    suspend fun saveTimers(userId: String, timers: List<SubjectTimer>): Result<Unit> {
+        val path = "users/$userId/timers"
+        return try {
+            val uid = requireUserId(userId)
+            val batch = db.batch()
+            timers.forEach { timer ->
+                val title = timer.title.trim().take(60)
+                require(title.isNotEmpty()) { "বিষয়ের নাম লিখুন।" }
+                val fields = mapOf(
+                    "title" to title,
+                    "colorKey" to if (timer.colorKey in StudyCatalog.colorKeys) timer.colorKey else "teal",
+                    "position" to timer.position.coerceIn(0, 1000),
+                    "hidden" to timer.hidden,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                val ref = if (timer.id.isBlank()) timersCol(uid).document() else timersCol(uid).document(timer.id)
+                if (timer.createdAt == null) {
+                    batch.set(ref, fields + mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp()))
+                } else {
+                    batch.update(ref, fields)
+                }
             }
             batch.commit().await()
             Result.success(Unit)

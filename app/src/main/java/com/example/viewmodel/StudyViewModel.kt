@@ -1,6 +1,5 @@
 package com.example.viewmodel
 
-import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -21,11 +20,17 @@ import com.example.data.TargetPriority
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.allocateDailyTarget
+import com.example.data.SubjectTimer
+import com.example.data.mergeSubjectTimers
+import com.example.data.moveSubjectTimer
+import com.example.timer.FinishedStudy
+import com.example.timer.FocusTimer
+import com.example.timer.FocusTimerState
+import com.example.timer.TimerMode
 import com.example.util.DateUtils
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -36,7 +41,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -87,15 +94,6 @@ data class MonthlySummary(
     val totalTargetsCompleted: Int = 0,
 )
 
-data class FocusTimerState(
-    val isRunning: Boolean = false,
-    val totalSeconds: Int = 25 * 60,
-    val remainingSeconds: Int = 25 * 60,
-    val subject: String = "বাংলা",
-    val topic: String = "",
-    val completedPromptMinutes: Int? = null,
-)
-
 data class Plan90Summary(
     val startDateKey: String = DateUtils.todayDateKey(),
     val currentDayNumber: Int = 1,
@@ -113,6 +111,7 @@ class StudyViewModel(
     private val repository: StudyRepository,
     val currentUserId: String,
     private val initialDisplayName: String,
+    private val focusTimer: FocusTimer,
 ) : ViewModel() {
 
     private val _selectedMonthKey = MutableStateFlow(DateUtils.currentMonthKey())
@@ -126,12 +125,7 @@ class StudyViewModel(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
-    private val _timerState = MutableStateFlow(FocusTimerState())
-    val timerState: StateFlow<FocusTimerState> = _timerState.asStateFlow()
-    private var timerJob: Job? = null
-
-    // The clock time (including device sleep) at which the running timer ends.
-    private var timerEndsAt = 0L
+    val timerState: StateFlow<FocusTimerState> = focusTimer.state
 
     init {
         viewModelScope.launch {
@@ -157,6 +151,25 @@ class StudyViewModel(
     val todayTargetsState: StateFlow<UiState<List<StudyTarget>>> =
         repository.observeTargetsForDate(currentUserId, todayDateKey)
             .toUiState("আজকের টার্গেট লোড করা যায়নি।")
+
+    val timersState: StateFlow<UiState<List<SubjectTimer>>> =
+        repository.observeTimers(currentUserId)
+            .map { mergeSubjectTimers(it) }
+            .toUiState("টাইমারের তালিকা লোড করা যায়নি।")
+
+    /** Minutes studied today for each subject name. */
+    val todaySubjectMinutes: StateFlow<Map<String, Int>> =
+        repository.observeSessionsForDate(currentUserId, todayDateKey)
+            .map { sessions ->
+                sessions.groupBy { it.subject }.mapValues { (_, list) -> list.sumOf { it.durationMinutes } }
+            }
+            .toUiState("আজকের সেশন লোড করা যায়নি।")
+            .map { (it as? UiState.Success)?.data.orEmpty() }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                initialValue = emptyMap(),
+            )
 
     val allLogsState: StateFlow<UiState<List<DailyStudyLog>>> =
         repository.observeAllLogs(currentUserId)
@@ -782,106 +795,95 @@ class StudyViewModel(
         }
     }
 
-    // --- Focus Timer ---
+    // --- Subject Timers ---
 
-    fun configureTimer(minutes: Int, subject: String, topic: String) {
-        timerJob?.cancel()
-        val secs = minutes.coerceIn(5, 180) * 60
-        _timerState.value = FocusTimerState(
-            isRunning = false,
-            totalSeconds = secs,
-            remainingSeconds = secs,
-            subject = subject,
-            topic = topic,
-            completedPromptMinutes = null,
-        )
-    }
-
-    fun toggleTimerRunning() {
-        val current = _timerState.value
-        timerJob?.cancel()
-        if (current.isRunning) {
-            val left = timerSecondsLeft()
-            if (left <= 0) {
-                completeTimer()
-            } else {
-                _timerState.value = current.copy(isRunning = false, remainingSeconds = left)
-            }
+    fun saveTimer(timer: SubjectTimer) {
+        val all = (timersState.value as? UiState.Success)?.data.orEmpty()
+        val title = timer.title.trim()
+        if (all.any { it.id != timer.id && it.title.equals(title, ignoreCase = true) }) {
+            _snackbarMessage.tryEmit("এই নামে একটি টাইমার আগেই আছে (লুকানো তালিকাও দেখুন)।")
             return
         }
-        val startFrom = if (current.remainingSeconds <= 0) current.totalSeconds else current.remainingSeconds
-        timerEndsAt = SystemClock.elapsedRealtime() + startFrom * 1000L
-        _timerState.value = current.copy(
-            isRunning = true,
-            remainingSeconds = startFrom,
-            completedPromptMinutes = null,
+        val isNew = timer.id.isBlank()
+        val position = if (isNew) (all.maxOfOrNull { it.position } ?: -1) + 1 else timer.position
+        saveTimers(
+            listOf(timer.copy(title = title, position = position)),
+            if (isNew) "নতুন টাইমার যোগ হয়েছে।" else "টাইমার আপডেট হয়েছে।",
         )
-        timerJob = viewModelScope.launch {
-            // Re-read the clock on every tick: delay() stands still while the device sleeps.
-            while (true) {
-                delay(1000L)
-                val left = timerSecondsLeft()
-                if (left <= 0) break
-                _timerState.value = _timerState.value.copy(remainingSeconds = left)
-            }
-            completeTimer()
+    }
+
+    fun setTimerHidden(timer: SubjectTimer, hidden: Boolean) =
+        saveTimers(listOf(timer.copy(hidden = hidden)))
+
+    fun moveTimer(timer: SubjectTimer, step: Int) {
+        val all = (timersState.value as? UiState.Success)?.data ?: return
+        val changed = moveSubjectTimer(all, timer.id, step)
+        if (changed.isNotEmpty()) saveTimers(changed)
+    }
+
+    private fun saveTimers(timers: List<SubjectTimer>, successMessage: String? = null) {
+        viewModelScope.launch {
+            repository.saveTimers(currentUserId, timers)
+                .onSuccess { successMessage?.let { _snackbarMessage.tryEmit(it) } }
+                .onFailure { _snackbarMessage.tryEmit("টাইমার সংরক্ষণ করা যায়নি।") }
         }
     }
 
-    private fun timerSecondsLeft(): Int =
-        ((timerEndsAt - SystemClock.elapsedRealtime() + 999L) / 1000L).toInt().coerceAtLeast(0)
+    // --- Focus Timer ---
 
-    private fun completeTimer() {
-        val cur = _timerState.value
-        val doneMinutes = (cur.totalSeconds / 60).coerceAtLeast(1)
-        _timerState.value = cur.copy(
-            isRunning = false,
-            remainingSeconds = 0,
-            completedPromptMinutes = doneMinutes,
-        )
-        logManualStudy(
-            subject = cur.subject,
-            topic = cur.topic.ifBlank { "ফোকাস স্টাডি সেশন" },
-            durationMinutes = doneMinutes,
+    /** Opens the timer for a subject, unless another subject is still being timed. */
+    fun selectTimer(timer: SubjectTimer) {
+        val current = timerState.value
+        if (current.isIdle) {
+            focusTimer.configure(subject = timer.title, colorKey = timer.colorKey)
+        } else if (current.subject != timer.title) {
+            _snackbarMessage.tryEmit("আগে ${current.subject} এর টাইমারটি শেষ বা রিসেট করুন।")
+        }
+    }
+
+    fun configureTimer(mode: TimerMode, minutes: Int) = focusTimer.configure(mode = mode, minutes = minutes)
+
+    fun toggleTimerRunning() = if (timerState.value.isRunning) focusTimer.pause() else focusTimer.start()
+
+    fun resetTimer() = focusTimer.reset()
+
+    fun finishAndLogTimer() {
+        val done = focusTimer.finish() ?: return
+        viewModelScope.launch { logFinishedStudy(done, loadedDailyTarget()) }
+    }
+
+    /** Logs a countdown once it runs out, including one that ended while the app was closed. */
+    suspend fun watchTimer() {
+        timerState.collectLatest { state ->
+            val endsAt = state.endsAt ?: return@collectLatest
+            // Check the clock every second: delay() stands still while the device sleeps
+            while (System.currentTimeMillis() < endsAt) delay(1000L)
+            // Wait for the profile first, so the timer is only cleared when it can be logged
+            val dailyTarget = loadedDailyTarget()
+            val done = focusTimer.takeIfDue() ?: return@collectLatest
+            viewModelScope.launch { logFinishedStudy(done, dailyTarget) }
+        }
+    }
+
+    private suspend fun loadedDailyTarget(): Int {
+        val state = profileState.first { it !is UiState.Loading }
+        return (state as? UiState.Success)?.data?.dailyTargetMinutes ?: 240
+    }
+
+    private suspend fun logFinishedStudy(done: FinishedStudy, dailyTarget: Int) {
+        repository.logStudySession(
+            userId = currentUserId,
+            dateKey = DateUtils.dateKeyOf(done.endedAt),
+            subject = done.subject,
+            topic = "ফোকাস স্টাডি সেশন",
+            durationMinutes = done.minutes,
             source = SessionSource.TIMER,
-        )
-    }
-
-    fun resetTimer() {
-        timerJob?.cancel()
-        val cur = _timerState.value
-        _timerState.value = cur.copy(
-            isRunning = false,
-            remainingSeconds = cur.totalSeconds,
-            completedPromptMinutes = null,
-        )
-    }
-
-    fun finishAndLogTimerEarly() {
-        timerJob?.cancel()
-        val cur = _timerState.value
-        val secondsLeft = if (cur.isRunning) timerSecondsLeft() else cur.remainingSeconds
-        val elapsedMinutes = ((cur.totalSeconds - secondsLeft) / 60).coerceAtLeast(1)
-        _timerState.value = cur.copy(
-            isRunning = false,
-            remainingSeconds = cur.totalSeconds,
-            completedPromptMinutes = null,
-        )
-        logManualStudy(
-            subject = cur.subject,
-            topic = cur.topic.ifBlank { "ফোকাস স্টাডি সেশন" },
-            durationMinutes = elapsedMinutes,
-            source = SessionSource.TIMER,
-        )
-    }
-
-    fun dismissTimerCompletePrompt() {
-        _timerState.value = _timerState.value.copy(completedPromptMinutes = null)
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        timerJob?.cancel()
+            dailyTargetMinutes = dailyTarget,
+        ).onSuccess {
+            _snackbarMessage.tryEmit("${done.subject}: ${DateUtils.formatDurationBn(done.minutes)} পড়া লগ হয়েছে!")
+        }.onFailure {
+            _snackbarMessage.tryEmit("পড়ার সময় লগ করা যায়নি।")
+        }
     }
 
     private companion object {

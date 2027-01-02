@@ -16,12 +16,14 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -66,10 +68,13 @@ import com.example.data.NEED_PLAN_ID
 import com.example.data.SessionSource
 import com.example.data.StudyRepository
 import com.example.data.StudyRoutine
+import com.example.data.SubjectTimer
 import com.example.data.UiState
 import com.example.reminders.StudyReminderScheduler
+import com.example.timer.FocusTimer
 import com.example.ui.components.AddEditRoutineDialog
 import com.example.ui.components.AddTargetDialog
+import com.example.ui.components.EditTimerDialog
 import com.example.ui.components.FocusTimerBottomSheet
 import com.example.ui.components.ProfileSettingsDialog
 import com.example.ui.components.QuickLogStudyDialog
@@ -77,6 +82,7 @@ import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.RemindersScreen
 import com.example.ui.screens.RoutineScreen
 import com.example.ui.screens.StatsScreen
+import com.example.ui.screens.TimerScreen
 import com.example.ui.screens.TodayScreen
 import com.example.ui.theme.ProstutiTheme
 import com.example.util.DateUtils
@@ -105,6 +111,7 @@ enum class AppTab(
 ) {
     TODAY(R.string.nav_today, Icons.Rounded.CalendarToday, Icons.Outlined.CalendarToday, "nav_today"),
     ROUTINE(R.string.nav_routine, Icons.Rounded.Schedule, Icons.Outlined.Schedule, "nav_routine"),
+    TIMER(R.string.nav_timer, Icons.Rounded.Timer, Icons.Outlined.Timer, "nav_timer"),
     STATS(R.string.nav_stats, Icons.Rounded.BarChart, Icons.Outlined.BarChart, "nav_stats"),
     REMINDERS(R.string.nav_reminders, Icons.Rounded.Notifications, Icons.Outlined.Notifications, "nav_reminders"),
 }
@@ -234,6 +241,7 @@ private fun ProstutiAuthenticatedShell(
                     repository = StudyRepository(db),
                     currentUserId = currentUserId,
                     initialDisplayName = userDisplayName,
+                    focusTimer = FocusTimer.get(app).apply { bindUser(currentUserId) },
                 )
             }
         },
@@ -250,18 +258,23 @@ private fun ProstutiAuthenticatedShell(
     val monthlySummary by viewModel.monthlySummary.collectAsStateWithLifecycle()
     val monthSessionsState by viewModel.monthSessionsState.collectAsStateWithLifecycle()
     val timerState by viewModel.timerState.collectAsStateWithLifecycle()
+    val timersState by viewModel.timersState.collectAsStateWithLifecycle()
+    val subjectMinutes by viewModel.todaySubjectMinutes.collectAsStateWithLifecycle()
     val plan90Summary by viewModel.plan90Summary.collectAsStateWithLifecycle()
     val needPlanSummary by viewModel.needPlanSummary.collectAsStateWithLifecycle()
 
     // If the app was left open overnight, move on to the new day (and its plan day) when it returns
     LifecycleResumeEffect(viewModel) {
-        if (!viewModel.timerState.value.isRunning) activeDateKey = DateUtils.todayDateKey()
+        activeDateKey = DateUtils.todayDateKey()
         onPauseOrDispose { }
     }
 
     val profile = (profileState as? UiState.Success)?.data
 
-    var currentTab by remember { mutableStateOf(AppTab.TODAY) }
+    var currentTab by remember {
+        mutableStateOf(if (viewModel.timerState.value.isIdle) AppTab.TODAY else AppTab.TIMER)
+    }
+    var editingTimer by remember { mutableStateOf<SubjectTimer?>(null) }
     var showAddRoutineDialog by remember { mutableStateOf(false) }
     var editingRoutine by remember { mutableStateOf<StudyRoutine?>(null) }
     var showAddTargetDialog by remember { mutableStateOf(false) }
@@ -280,6 +293,9 @@ private fun ProstutiAuthenticatedShell(
             snackbarHostState.showSnackbar(msg)
         }
     }
+
+    // Log a finished countdown, including one that ended while the app was closed
+    LaunchedEffect(viewModel) { viewModel.watchTimer() }
 
     // Keep Android AlarmManager daily reminders synced with user profile settings
     LaunchedEffect(
@@ -354,12 +370,23 @@ private fun ProstutiAuthenticatedShell(
         FocusTimerBottomSheet(
             timerState = timerState,
             onDismiss = { showFocusTimer = false },
-            onConfigure = { mins, subject, topic -> viewModel.configureTimer(mins, subject, topic) },
+            onConfigure = { mode, minutes -> viewModel.configureTimer(mode, minutes) },
             onToggleRunning = { viewModel.toggleTimerRunning() },
             onReset = { viewModel.resetTimer() },
-            onFinishEarly = {
-                viewModel.finishAndLogTimerEarly()
+            onFinish = {
+                viewModel.finishAndLogTimer()
                 showFocusTimer = false
+            },
+        )
+    }
+
+    editingTimer?.let { timer ->
+        EditTimerDialog(
+            timer = timer,
+            onDismiss = { editingTimer = null },
+            onSave = {
+                viewModel.saveTimer(it)
+                editingTimer = null
             },
         )
     }
@@ -376,6 +403,7 @@ private fun ProstutiAuthenticatedShell(
             onSignOut = {
                 showProfileDialog = false
                 StudyReminderScheduler.cancelAllReminders(context)
+                FocusTimer.get(context).clear()
                 signOutUser(credentialManager, scope)
             },
         )
@@ -447,20 +475,20 @@ private fun ProstutiAuthenticatedShell(
                 }
             },
             floatingActionButton = {
-                if (currentTab == AppTab.TODAY || currentTab == AppTab.ROUTINE) {
+                val fab: Triple<String, String, () -> Unit>? = when (currentTab) {
+                    AppTab.TODAY -> Triple("fab_add_target", "নতুন টার্গেট যোগ করুন") { showAddTargetDialog = true }
+                    AppTab.ROUTINE -> Triple("fab_add_routine", "নতুন রুটিন যোগ করুন") { showAddRoutineDialog = true }
+                    AppTab.TIMER -> Triple("fab_add_timer", "নতুন টাইমার যোগ করুন") { editingTimer = SubjectTimer() }
+                    else -> null
+                }
+                fab?.let { (tag, label, onClick) ->
                     FloatingActionButton(
-                        onClick = {
-                            if (currentTab == AppTab.TODAY) showAddTargetDialog = true
-                            else showAddRoutineDialog = true
-                        },
+                        onClick = onClick,
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.testTag(if (currentTab == AppTab.TODAY) "fab_add_target" else "fab_add_routine"),
+                        modifier = Modifier.testTag(tag),
                     ) {
-                        Icon(
-                            Icons.Rounded.Add,
-                            contentDescription = if (currentTab == AppTab.TODAY) "নতুন টার্গেট যোগ করুন" else "নতুন রুটিন যোগ করুন",
-                        )
+                        Icon(Icons.Rounded.Add, contentDescription = label)
                     }
                 }
             },
@@ -501,7 +529,7 @@ private fun ProstutiAuthenticatedShell(
                         weeklySummary = weeklySummary,
                         monthlySummary = monthlySummary,
                         plan90Summary = plan90Summary,
-                        onOpenTimer = { showFocusTimer = true },
+                        onOpenTimer = { currentTab = AppTab.TIMER },
                         onOpenQuickLog = { showQuickLogDialog = true },
                         onOpenAddTarget = { showAddTargetDialog = true },
                         onToggleRoutineDone = { viewModel.toggleRoutineDoneToday(it) },
@@ -530,6 +558,21 @@ private fun ProstutiAuthenticatedShell(
                         onToggleNeedTask = { viewModel.togglePlan90Item(it, NEED_PLAN_ID) },
                         onCompleteAllNeedDay = { viewModel.completeAllTasksForDay(it, NEED_PLAN_ID) },
                         onSetCurrentNeedDay = { viewModel.setCurrentPlanDay(it, NEED_PLAN_ID) },
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    AppTab.TIMER -> TimerScreen(
+                        timersState = timersState,
+                        timerState = timerState,
+                        subjectMinutes = subjectMinutes,
+                        onOpen = {
+                            viewModel.selectTimer(it)
+                            showFocusTimer = true
+                        },
+                        onResumeActive = { showFocusTimer = true },
+                        onEdit = { editingTimer = it },
+                        onMove = { timer, step -> viewModel.moveTimer(timer, step) },
+                        onSetHidden = { timer, hidden -> viewModel.setTimerHidden(timer, hidden) },
                         modifier = Modifier.weight(1f),
                     )
 

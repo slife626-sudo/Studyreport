@@ -113,6 +113,16 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidSubjectTimer(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+        data.colorKey is string && data.colorKey in ['teal', 'amber', 'indigo', 'coral', 'sage', 'plum'] &&
+        data.position is int && data.position >= 0 && data.position <= 1000 &&
+        data.hidden is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     function isValidStudyPlanProgress(data, userId, planId) {
       return data.userId is string && data.userId == userId &&
         data.planId is string && data.planId == planId &&
@@ -284,6 +294,33 @@ service cloud.firestore {
           ]);
 
         allow delete: if isOwner(userId) && isValidId(sessionId);
+      }
+
+      // Subjects on the timer screen
+      match /timers/{timerId} {
+        allow get: if isOwner(userId) && isValidId(timerId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(timerId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'colorKey', 'position', 'hidden', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'colorKey', 'position', 'hidden', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidSubjectTimer(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(timerId) &&
+          isValidSubjectTimer(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'colorKey', 'position', 'hidden', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(timerId);
       }
 
       // Structured multi-day study plans (e.g., ntrca_90_days)
