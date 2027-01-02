@@ -369,3 +369,37 @@ test("StudyPlanProgress create, update, immutability, and cross-user isolation",
     }),
   );
 });
+
+test("SubjectTimer create, update, bounds, and cross-user isolation", async () => {
+  const timers = (uid) =>
+    testEnv.authenticatedContext(uid).firestore().collection("users").doc(ALICE_UID).collection("timers");
+  const now = validPastDate();
+  const valid = {
+    userId: ALICE_UID,
+    title: "আইন",
+    colorKey: "plum",
+    position: 7,
+    hidden: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const later = () => new Date(Date.now() - 500);
+
+  await assertSucceeds(timers(ALICE_UID).doc("default_0").set(valid));
+  await assertSucceeds(timers(ALICE_UID).get());
+  await assertSucceeds(
+    timers(ALICE_UID).doc("default_0").update({
+      title: "আইন ও বিচার", colorKey: "teal", position: 0, hidden: true, updatedAt: later(),
+    }),
+  );
+
+  await assertFails(timers(ALICE_UID).doc("t1").set({ ...valid, title: "" }));
+  await assertFails(timers(ALICE_UID).doc("t1").set({ ...valid, title: "x".repeat(61) }));
+  await assertFails(timers(ALICE_UID).doc("t1").set({ ...valid, colorKey: "neon" }));
+  await assertFails(timers(ALICE_UID).doc("t1").set({ ...valid, position: -1 }));
+  await assertFails(timers(ALICE_UID).doc("t1").set({ ...valid, extra: 1 }));
+  await assertFails(timers(ALICE_UID).doc("default_0").update({ createdAt: later(), updatedAt: later() }));
+
+  await assertFails(timers(BOB_UID).get());
+  await assertFails(timers(BOB_UID).doc("t2").set({ ...valid, userId: BOB_UID }));
+});

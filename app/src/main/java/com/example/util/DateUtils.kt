@@ -41,6 +41,8 @@ object DateUtils {
 
     fun todayDateKey(): String = isoDateFormat.get()!!.format(Calendar.getInstance().time)
 
+    fun dateKeyOf(timeMillis: Long): String = isoDateFormat.get()!!.format(java.util.Date(timeMillis))
+
     fun currentMonthKey(): String = isoMonthFormat.get()!!.format(Calendar.getInstance().time)
 
     fun monthKeyFromDateKey(dateKey: String): String =

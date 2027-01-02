@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -28,12 +26,8 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,7 +38,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -52,7 +45,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,8 +56,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -77,7 +67,6 @@ import com.example.data.TargetPriority
 import com.example.data.UserProfile
 import com.example.ui.theme.subjectAccentColor
 import com.example.util.DateUtils
-import com.example.viewmodel.FocusTimerState
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -633,170 +622,6 @@ fun QuickLogStudyDialog(
                         .testTag("confirm_quick_log_button"),
                 ) {
                     Text("আজকের অগ্রগতিতে যোগ করুন")
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun FocusTimerBottomSheet(
-    timerState: FocusTimerState,
-    onDismiss: () -> Unit,
-    onConfigure: (minutes: Int, subject: String, topic: String) -> Unit,
-    onToggleRunning: () -> Unit,
-    onReset: () -> Unit,
-    onFinishEarly: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedSubject by remember(timerState.subject) { mutableStateOf(timerState.subject) }
-    val progress = if (timerState.totalSeconds > 0) {
-        1f - (timerState.remainingSeconds.toFloat() / timerState.totalSeconds.toFloat())
-    } else 0f
-    val elapsedMinutes = (timerState.totalSeconds - timerState.remainingSeconds) / 60
-    val trackColor = MaterialTheme.colorScheme.surfaceVariant
-    val primaryColor = MaterialTheme.colorScheme.primary
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.Timer,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("ফোকাস স্টাডি টাইমার", style = MaterialTheme.typography.titleLarge)
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Subject chips (editable when stopped)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                StudyCatalog.subjects.forEach { meta ->
-                    FilterChip(
-                        selected = selectedSubject == meta.name,
-                        enabled = !timerState.isRunning,
-                        onClick = {
-                            selectedSubject = meta.name
-                            onConfigure((timerState.totalSeconds / 60).coerceAtLeast(5), meta.name, timerState.topic)
-                        },
-                        label = { Text(meta.name) },
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            // Circular Timer Canvas
-            Box(
-                modifier = Modifier.size(200.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeWidth = 14.dp.toPx()
-                    drawArc(
-                        color = trackColor,
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                    )
-                    drawArc(
-                        color = primaryColor,
-                        startAngle = -90f,
-                        sweepAngle = (progress.coerceIn(0f, 1f) * 360f).coerceAtLeast(2f),
-                        useCenter = false,
-                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                    )
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = DateUtils.formatTimerMmSsBn(timerState.remainingSeconds),
-                        style = MaterialTheme.typography.displayLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = selectedSubject,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Preset Durations
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf(15, 25, 45, 60).forEach { mins ->
-                    val isSelected = timerState.totalSeconds == mins * 60
-                    FilterChip(
-                        selected = isSelected,
-                        enabled = !timerState.isRunning,
-                        onClick = { onConfigure(mins, selectedSubject, timerState.topic) },
-                        label = { Text("${DateUtils.toBengaliDigits(mins)} মি.") },
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            // Controls
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedButton(
-                    onClick = onReset,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.height(50.dp),
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "রিসেট", modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("রিসেট")
-                }
-
-                Button(
-                    onClick = onToggleRunning,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .height(54.dp)
-                        .testTag("timer_play_pause_button"),
-                ) {
-                    Icon(
-                        imageVector = if (timerState.isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (timerState.isRunning) "বিরতি" else "শুরু করুন",
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (timerState.isRunning) "বিরতি" else "শুরু করুন")
-                }
-            }
-
-            if (elapsedMinutes >= 1) {
-                Spacer(modifier = Modifier.height(12.dp))
-                TextButton(onClick = onFinishEarly) {
-                    Text("${DateUtils.toBengaliDigits(elapsedMinutes)} মিনিট লগ করে শেষ করুন")
                 }
             }
         }

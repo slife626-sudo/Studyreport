@@ -28,7 +28,12 @@ enum class SessionSource(val labelBn: String) {
     }
 }
 
+/** Longest single study session that firestore.rules accepts. */
+const val MAX_SESSION_MINUTES = 600
+
 object StudyCatalog {
+    val colorKeys = listOf("teal", "amber", "indigo", "coral", "sage", "plum")
+
     val subjects = listOf(
         SubjectMeta("বাংলা", "amber"),
         SubjectMeta("ইংরেজি", "indigo"),
@@ -49,6 +54,48 @@ object StudyCatalog {
 
     fun colorKeyForSubject(subject: String): String =
         subjects.firstOrNull { it.name == subject }?.colorKey ?: "teal"
+}
+
+/** One row on the timer screen: a subject with its own colour and today's total. */
+@Keep
+@IgnoreExtraProperties
+data class SubjectTimer(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val colorKey: String = "teal",
+    val position: Int = 0,
+    val hidden: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+/**
+ * The built-in subjects plus whatever the user saved. A built-in subject gets a document only once
+ * it is changed, so new users (and anyone offline) see the full list straight away.
+ */
+fun mergeSubjectTimers(saved: List<SubjectTimer>): List<SubjectTimer> {
+    val defaults = StudyCatalog.subjects.mapIndexed { i, subject ->
+        SubjectTimer(id = "default_$i", title = subject.name, colorKey = subject.colorKey, position = i)
+    }
+    val savedIds = saved.map { it.id }.toSet()
+    return (saved + defaults.filter { it.id !in savedIds }).sortedWith(compareBy({ it.position }, { it.id }))
+}
+
+/**
+ * Moves a visible timer one place up (-1) or down (+1) past its visible neighbour.
+ * Returns only the timers whose position changed.
+ */
+fun moveSubjectTimer(timers: List<SubjectTimer>, id: String, step: Int): List<SubjectTimer> {
+    val visible = timers.filter { !it.hidden }
+    val from = visible.indexOfFirst { it.id == id }
+    val neighbour = visible.getOrNull(from + step)
+    if (from < 0 || neighbour == null) return emptyList()
+    val reordered = timers.toMutableList()
+    val moved = reordered.removeAt(timers.indexOfFirst { it.id == id })
+    val target = reordered.indexOfFirst { it.id == neighbour.id }
+    reordered.add(if (step > 0) target + 1 else target, moved)
+    return reordered.mapIndexedNotNull { i, timer -> if (timer.position == i) null else timer.copy(position = i) }
 }
 
 data class SubjectMeta(
